@@ -249,12 +249,18 @@ def advance(
             elif text:
                 lesson = len(lessons) + 1
                 # The tool of the corrected step, read from the record (no model names it): what
-                # the check's `tool` gate reads. `[]` when the step was a reply or none was named.
+                # the check's `tool` gate reads. Always a list: `[]` when the step was a reply or
+                # none was named.
                 shown = str(events_by_i[step].get("text", "")) if step is not None else ""
                 called = real_step(shown)["tool"]
                 lessons.append(
                     {"group": group, "id": lesson, "text": text, "night": night["night"]}
-                    | {"session": night["session"], "at": at, "step": step, "tool": called or []}
+                    | {
+                        "session": night["session"],
+                        "at": at,
+                        "step": step,
+                        "tool": [called] if called else [],
+                    }
                 )
                 kept.insert(0, lesson)
                 del kept[set_max:]

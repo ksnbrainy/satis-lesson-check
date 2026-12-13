@@ -19,6 +19,10 @@ Opus 5.5 and in 8 with Claude Sonnet 5.5. On 9 ordinary steps, where no lesson a
 That is one agent, one person, and small numbers, measured offline on recorded sessions. It is not a
 study of other people's agents, and it is why we are looking for testers.
 
+What the check does not reach: it looks before a tool call, not at what the agent says. On our own
+record most corrections were about a reply (46 of 56; 6 were about a tool call and 4 named no
+step, as the nightly review read them), so the check faces a small part of what a person corrects. The nightly counter below counts both kinds.
+
 ## What it needs
 
 - Hermes Agent with plugin support (`pre_tool_call` hooks, `ctx.llm`). Checked against the harness
@@ -118,8 +122,94 @@ stretch has changed under it); delete the file to let it run again.
 **Using its lessons in the check.** Set the check's `lessons_file` to
 `<dir>/review/<group>.review.lessons.jsonl`. Each lesson carries the `tool` of the step
 the person corrected, read from the session record, so the default gate checks only calls of those tools.
-A lesson about something the agent said (no tool was called) has an empty `tool` list and is checked
-only with `gate: all`.
+The `tool` field is always a list. A lesson about something the agent said (no tool was called), or one
+whose corrected step the review did not name, has an empty list and is checked only with `gate: all`.
+When a step made several tool calls, the first one is recorded.
+
+## The weekly receipt
+
+One plain page from the files the counter and the check already wrote. No model call, nothing written:
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.receipt \
+  --dir /full/path/to/agent-counter --check-log /full/path/to/the/check's/log_file
+```
+
+It prints, for the last 7 whole days and the 7 before them: how many times you corrected the agent,
+how many of those were a mistake you had already corrected, the lessons that came back (by number),
+what the check saw, asked and flagged, what the add-on itself used, and (once counted, see below) what
+the agent itself cost. `--until YYYY-MM-DD` and
+`--days N` choose another period; `--json` gives the numbers; `--check-log` can be left out.
+
+The page holds counts and dates only, so you can share it as it is. `--with-text` adds the words of
+the lessons that came back: that is content from your chats, so that page is for you. Two limits it
+states itself: under 30 corrections in a period, a change between two periods is a count and not a
+trend; and both the corrections and the flags are a model's reading, not yours.
+
+### What the agent itself cost
+
+The receipt can also carry the agent's own cost, by class of call. Count it first (no model call; it
+reads the agent's database read-only and its `agent.log*` files, and writes `cost/runs.jsonl` and
+`cost/coverage.json` into the counter's folder):
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.cost \
+  --dir /full/path/to/agent-counter --state-db /full/path/to/.hermes/state.db
+```
+
+Then the receipt shows, for the two periods: all model calls; each class of call (your chats,
+scheduled jobs, sub-agents, one-shots, and the agent's own side calls such as background reviews and
+cache refreshes) with its share and the mean whole prompt per call; what the agent's own usage total
+leaves out; and the runs that called the model and ended with nothing to report or save. Without
+prices these are tokens. For money, write a price file and pass `--prices FILE` to the receipt.
+The numbers below are example values that show the format, not anyone's current prices; put in
+what your provider charges. The receipt prints `as_of` and `source` as you wrote them, so write
+them as you would want a reader to see them:
+
+```json
+{"usd_per_million_tokens": {"<model name as the agent logs it>":
+   {"input": "4", "cache_write": "5", "cache_read": "0.20", "output": "20"}},
+ "as_of": "<the day you read them>", "source": "<where you read them>"}
+```
+
+What to know about it:
+
+- Both commands (`satis_counter.cost` and `satis_counter.receipt`) need Python 3.12 or later, like
+  the counter. On an older `python3` each prints one line saying so and exits with status 2; nothing
+  is read or written.
+- The files hold counts, model names and the names of your scheduled jobs, no message or reply. Job
+  names are your words: the receipt prints them only with `--with-text` and never in `--json`.
+- A call's time and model are written only in the agent's log, and logs rotate. The file covers the
+  days the log still holds; run the command nightly (after the counter, in the same cron line) and it
+  keeps the days already counted.
+- It reads the log lines of the harness version named under "What it needs". If another version writes
+  them differently it says so and writes nothing.
+- Every session source that is not a scheduled job, a sub-agent, a board task or a one-shot is counted
+  as a chat; `coverage.json` lists the sources counted so.
+- List prices are not your bill (a subscription, a discount). And a lower cost is not proof the work
+  stayed as good: the page says so itself.
+
+The page ends with an alarm, "Did the work stay as good?". It is what to look at after you change
+something on the agent (a model, a shorter context):
+
+- It says what changed between the two periods, as far as the cost record shows it: for which
+  classes of call the most-used model is a different one (model names only with `--with-text`).
+- It compares how often you corrected the agent, per stretch of chats, in the two periods. It
+  rings when a rise that large is rare by chance alone, at most 1 time in 20: the stretches of
+  both periods are shuffled between them, every way (or 20,000 fixed ways when there are too
+  many), and the share of shuffles with a rise at least as large is the number printed. It needs
+  5 reviewed stretches in each period.
+- It does the same for mistakes that came back, counting only lessons that already existed
+  before both periods. A newer lesson could not yet come back in the earlier period, so counting
+  it would make the alarm lean toward ringing as lessons pile up. With a young record there is
+  little to count, and the page then says the alarm cannot ring.
+- Two tests on a page, read every week: it will ring by chance now and then, about once in 10 to
+  20 weeks with nothing changed. Look for an alarm right after a change, or one that repeats.
+- When it does not ring it says how large a rise it could have seen at all. It is a coarse
+  alarm: on our own agent's week (20 stretches of chats against 10 the week before) it would
+  have rung only at about three times the earlier rate of corrections. So it can miss large
+  rises, and no alarm is not proof the work stayed as good. It sees only what you corrected in a
+  chat, as a model read it; not scheduled jobs, not a mistake you did not notice.
 
 ## Settings
 
