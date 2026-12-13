@@ -26,6 +26,7 @@ SETTINGS = (
     "max_checks_per_turn",
     "log_file",
     "state_db",
+    "agent",
 )
 #: Environment variable names read when the plugin's config has no value for a setting.
 ENV = {key: "SATIS_LESSON_CHECK_" + key.upper() for key in SETTINGS}

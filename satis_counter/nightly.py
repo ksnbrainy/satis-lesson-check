@@ -46,6 +46,7 @@ CHARS_PER_TOKEN = 1.8
 NIGHT_CALLS, NIGHT_CHARS = 6, 540_000
 FIRST_CALLS, FIRST_CHARS = 16, 900_000
 ASK_MAX = 400_000
+CHANGED_STOP = "CHANGED:"  # how the stop file began when an earlier version wrote it for a changed night
 WEEK_TOKENS = 1_000_000
 SKIP_SOURCES = ("cron", "oneshot", "subagent", "kanban")
 PREFIX = "S"
@@ -63,6 +64,7 @@ class Counter:
         self.log_path = self.c / "counts.log"
         self.usage = self.c / "usage.jsonl"
         self.stop = self.c / "STOPPED"
+        self.moved = 0  # closed nights the last review step found changed
         self.map = self.c / "label-map.txt"
         self.empty = self.c / "empty"
         self.answers = self.c / f"{self.group}.answers.jsonl"
@@ -127,19 +129,32 @@ class Counter:
                 added.append(f"{PREFIX}{n:02d}")
         return added
 
-    def import_all(self) -> None:
-        """Each labelled session read again (a session may have grown) into `import/`."""
+    def import_all(self) -> int:
+        """Each labelled session read again (a session may have grown) into `import/`.
+
+        A session that is no longer in the database (deleted, or pruned by the agent) keeps the
+        files of its last import, so its nights and lessons stay counted; how many is returned.
+        One that was never imported and cannot be read is a fault and raises."""
         out = self.c / "import"
+        gone = 0
         for label, _profile, sid in self.labels():
-            loaded = session_import.load(self.db, [sid], label=label)
+            try:
+                loaded = session_import.load(self.db, [sid], label=label)
+            except session_import.SessionImportError:
+                if not (out / f"{label}.events.jsonl").is_file():
+                    raise
+                gone += 1
+                continue
             found = session_import.steps(loaded["events"], cuts=loaded["cuts"])
             session_import.write(out, label, loaded, found)
+        return gone
 
     # -- (3) the nights ----------------------------------------------------------------------
 
     def night_cmd(self) -> tuple[int, str]:
         """The nights, the lessons so far and the next ask: (exit code, counts text)."""
         labels = [r[0] for r in self.labels()]
+        self.moved = 0
         try:
             if not labels:
                 raise step_exam.StepExamError("no labelled sessions")
@@ -151,16 +166,14 @@ class Counter:
                 self.group, sessions, answers, set_max=100, as_of=time.time(), names="stable"
             )
             out = self.c / "review"
-            moved = review_exam.changed(out, state)
-            if moved:
-                text = (
-                    f"CHANGED: {len(moved)} reviewed nights are not the text the last run saw; "
-                    "nothing is written"
-                )
-                rc = 3
-            else:
-                review_exam.write(out, state)
-                text, rc = plain(review_exam.describe(state, apart_from=apart_from)), 0
+            # A closed night whose text is no longer what the last run saw: its session went on
+            # without a new night starting, or its stored text was rewritten. On a live agent
+            # that is an ordinary night, not a fault. Under the stable names the night's name
+            # holds a hash of its ask, so the earlier answer no longer fits and stays unused in
+            # the answers file; `advance` has already made it (and what follows it) the next ask.
+            self.moved = len(review_exam.changed(out, state))
+            review_exam.write(out, state)
+            text, rc = plain(review_exam.describe(state, apart_from=apart_from)), 0
         except (step_exam.StepExamError, session_import.SessionImportError) as error:
             text, rc = f"review failed: {type(error).__name__}", 2
         text = text.replace(str(Path.home()), "~")
@@ -232,7 +245,15 @@ class Counter:
     def run(self) -> None:
         # (1)
         if self.stop.exists():
-            return
+            # An earlier version stopped for good when a reviewed night had changed; that stop is lifted.
+            try:
+                ours = self.stop.read_text(errors="replace").startswith(CHANGED_STOP)
+            except OSError:
+                ours = False
+            if not ours:
+                return
+            self.stop.unlink()
+            self.log("resumed: a changed night no longer stops the counter; it is asked again")
         self.empty.mkdir(mode=0o700, exist_ok=True)
         done_file = self.c / "first-night.done"
         first = not done_file.exists()
@@ -245,24 +266,24 @@ class Counter:
             self.log(f"import failed ({type(ex).__name__} while listing sessions)")
             return
         try:
-            self.import_all()
+            gone = self.import_all()
         except Exception as ex:
             self.log(f"import failed ({type(ex).__name__})")
             return
+        if gone:
+            self.log(f"{gone} labelled sessions are no longer in the database; their last import is kept")
         if added:
             self.log("new sessions labelled: " + " ".join(added))
 
         state = {"calls": 0, "chars": 0, "tokens": 0}
         end = None
         saved = 0
+        changed = 0
         while True:
             # (3)
             rc, text = self.night_cmd()
-            if rc == 3:
-                line = text.strip().splitlines()[0]
-                self.stop.write_text(line + "\n")
-                self.log(line)
-                return
+            if self.moved:
+                changed += self.moved
             if rc != 0:
                 self.log(f"nightly review exit {rc}: " + (text.strip().splitlines() or [""])[-1][:300])
                 return
@@ -307,6 +328,12 @@ class Counter:
             )
             for line in lines:
                 f.write("  " + line + "\n")
+            if changed:
+                f.write(
+                    f"  {changed} nights were not the text the last run saw (their sessions went on, or "
+                    "their stored text changed): each is asked again, and so are the nights after it "
+                    "whose lessons differ; the earlier answers stay in the answers file, unused.\n"
+                )
 
 
 #: The review's counts were written for a person running it by hand; the nightly log says the same in

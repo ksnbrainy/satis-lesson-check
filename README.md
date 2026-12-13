@@ -21,7 +21,8 @@ study of other people's agents, and it is why we are looking for testers.
 
 What the check does not reach: it looks before a tool call, not at what the agent says. On our own
 record most corrections were about a reply (46 of 56; 6 were about a tool call and 4 named no
-step, as the nightly review read them), so the check faces a small part of what a person corrects. The nightly counter below counts both kinds.
+step, as the nightly review read them), so the check faces a small part of what a person corrects.
+The nightly counter below counts both kinds.
 
 ## What it needs
 
@@ -116,8 +117,19 @@ stretch is asked again the next night. The first night's larger caps hold until 
 so a first run whose calls all fail (no `claude` found, say) does not use them up.
 
 **When it fails** it fails quiet: one line in `counts.log`, exit 0, nothing else touched. To stop it,
-create the file `STOPPED` in `--dir` (it also writes that file itself when a cap is hit or a reviewed
-stretch has changed under it); delete the file to let it run again.
+create the file `STOPPED` in `--dir` (it also writes that file itself when a cap is hit); delete the
+file to let it run again.
+
+**A chat that goes on after its review.** A stretch is reviewed once it has been quiet for four hours.
+If more lands in it later without starting a new stretch (the agent finishing something by itself, say),
+or the agent rewrites its stored text, the stretch is no longer what was reviewed. The counter then asks
+that stretch again on the next run, and any later stretch whose lessons differ because of it, within the
+same nightly caps; the log says how many. The earlier answer stays in the answers file, unused. (The
+first published version stopped for good here; this one lifts such a stop by itself.)
+
+**A session you delete.** A session the counter has already read keeps its last copy in `--dir/import`,
+so its stretches and lessons stay counted; the log says how many sessions are gone from the database.
+To drop them from the counts too, delete their files there.
 
 **Using its lessons in the check.** Set the check's `lessons_file` to
 `<dir>/review/<group>.review.lessons.jsonl`. Each lesson carries the `tool` of the step

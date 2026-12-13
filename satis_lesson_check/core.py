@@ -15,6 +15,7 @@ sizes only: never a lesson, an argument or a message.
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -57,6 +58,9 @@ HISTORY_CHARS_MIN = 500  # the shortest history the check carries
 DEFAULT_TIMEOUT = 20.0
 REPLY_SHOWN = 1_000  # characters of a suggested reply shown in the block message
 TURNS_KEPT = 256  # turns whose counts are remembered
+LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
+DEFAULT_AGENT = "hermes"  # this agent's label in a lesson file's `scope` and `from`
+_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}\Z")
 
 
 # --- The prompt, as it was measured ------------------------------------------------------------------
@@ -181,8 +185,49 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def read_lessons(path: str | Path | None, set_max: int = SET_MAX) -> list[dict[str, Any]]:
+def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int) -> list[dict[str, Any]]:
+    """The set from a lesson file (`satis-lessons/1`; `rows[0]` is its header): kept lessons in this
+    agent's scope, the most recently said first, as `satis_lessons.store.select` orders them.
+
+    Read leniently, since this runs before a tool call and must not stop the agent: a line that is not
+    a lesson is passed over, and a `state` that is not exactly `kept` counts as not kept. A lesson
+    about replies (no tool named, not marked `step`) is in the set but does not open the `tool` gate;
+    a `step` lesson that names no tool opens it for every tool.
+    """
+    chosen: list[tuple[tuple[str, int], dict[str, Any]]] = []
+    for row in rows[1:]:
+        number, text = row.get("id"), row.get("text")
+        if not isinstance(number, int) or isinstance(number, bool) or not isinstance(text, str):
+            continue
+        if not text.strip() or row.get("state", "kept") != "kept":
+            continue
+        named = row.get("tool")
+        tools = [name for name in named if isinstance(name, str)] if isinstance(named, list) else []
+        step = row.get("kind") == "step" or (row.get("kind") is None and bool(tools))
+        scope = row.get("scope")
+        if scope is None:
+            scope = [row["from"]] if step and isinstance(row.get("from"), str) else "all"
+        if scope != "all" and not (isinstance(scope, list) and agent in scope):
+            continue
+        days = [row["learned"]] if isinstance(row.get("learned"), str) else []
+        again = row.get("said_again")
+        for entry in again if isinstance(again, list) else []:
+            if isinstance(entry, dict) and isinstance(entry.get("on"), str):
+                days.append(entry["on"])
+        tool: list[str] | None = (tools or None) if step else []
+        chosen.append(((max(days, default=""), number), {"text": text, "tool": tool}))
+    chosen.sort(key=lambda pair: pair[0], reverse=True)
+    return [lesson for _, lesson in chosen[:set_max]]
+
+
+def read_lessons(
+    path: str | Path | None, set_max: int = SET_MAX, agent: str = DEFAULT_AGENT
+) -> list[dict[str, Any]]:
     """The set: at most `set_max` lessons, the most recently said first; `[]` when there is none.
+
+    A file whose first line carries `"format"` is a lesson file (`satis-lessons/1`): its kept
+    lessons in `agent`'s scope. Another format value gives `[]`.
+    Otherwise:
 
     The rows the nightly counter (`satis_counter`) writes (`<group>.review.lessons.jsonl`: `id`, `text`,
     `night`, `at`, ...). A lesson counts as said again where a row of the corrections file beside it
@@ -198,6 +243,8 @@ def read_lessons(path: str | Path | None, set_max: int = SET_MAX) -> list[dict[s
         return []
     said: dict[int, tuple[int, int]] = {}
     by_id: dict[int, dict[str, Any]] = {}
+    if rows and "format" in rows[0]:
+        return _lesson_file_set(rows, agent, set_max) if rows[0]["format"] == LESSON_FORMAT else []
     for number, row in enumerate(rows):
         text = row.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -412,6 +459,7 @@ class Settings:
     max_checks_per_turn: int = 3
     log_file: str | None = None
     state_db: str | None = None
+    agent: str = DEFAULT_AGENT
 
 
 def settings_from(values: Mapping[str, Any]) -> Settings:
@@ -426,6 +474,8 @@ def settings_from(values: Mapping[str, Any]) -> Settings:
     for key in ("lessons_file", "model", "log_file", "state_db"):
         if isinstance(values.get(key), str) and values[key].strip():
             found[key] = values[key].strip()
+    if isinstance(values.get("agent"), str) and _LABEL.match(values["agent"].strip()):
+        found["agent"] = values["agent"].strip()
     if isinstance(values.get("task"), str) and values["task"].strip():
         found["task"] = values["task"].strip()
     with contextlib.suppress(TypeError, ValueError):
@@ -557,7 +607,7 @@ class Checker:
         if planned_key in turn["pass"]:
             turn["pass"].discard(planned_key)
             return "retry_pass", None
-        lessons = read_lessons(settings.lessons_file)
+        lessons = read_lessons(settings.lessons_file, agent=settings.agent)
         record["lessons"] = len(lessons)
         if not lessons:
             return "no_lessons", None
