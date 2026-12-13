@@ -13,12 +13,18 @@ The answers go to `--dir/<group>.answers.jsonl`; the review files to `--dir/revi
 Every failure is quiet: one line in the log, exit 0. Stop it for good: create `--dir/STOPPED`.
 
 Caps (fixed): 6 calls and 540,000 prompt characters a night (the first night: 16 and
-900,000); 1,000,000 input tokens over any 7 days (then `STOPPED` is written); one ask over
-400,000 characters writes `STOPPED`. A failed or empty call is sent once more, then the night
+900,000); 1,000,000 input tokens over any 7 days (then it waits, one log line a night, and
+goes on by itself when the 7 days have moved on); one ask over 400,000 characters writes
+`STOPPED`. A failed or empty call is sent once more, then the night
 ends and the case is asked again the next night (the first night's caps hold until a night saves
 an answer or finds nothing to ask). The first run labels the latest
 `--first-sessions` sessions (default 10); later runs only sessions that started after them.
 Sessions whose `source` or `created_source` is `cron`, `oneshot`, `subagent` or `kanban` are left out.
+
+With `--lessons-file FILE` the lessons and repeats are also brought into a lesson file
+(`satis-lessons/1`, the page `lesson-format.md`) after each night: a file the person may edit,
+where a lesson stays until they retire or delete it. One line of counts in the log; a file that
+cannot be read or changed meanwhile is left alone and tried again the next night.
 """
 
 from __future__ import annotations
@@ -47,7 +53,9 @@ NIGHT_CALLS, NIGHT_CHARS = 6, 540_000
 FIRST_CALLS, FIRST_CHARS = 16, 900_000
 ASK_MAX = 400_000
 BODY_MAX = 300_000  # a night longer than this is asked as its beginning and its end
-CHANGED_STOP = "CHANGED:"  # how the stop file began when an earlier version wrote it for a changed night
+#: How the stop file began when an earlier version wrote it for a changed night, or for the weekly
+#: cap: neither needs a person, so such a stop is lifted.
+LIFTED_STOPS = ("CHANGED:", "week cap:")
 WEEK_TOKENS = 1_000_000
 SKIP_SOURCES = ("cron", "oneshot", "subagent", "kanban")
 PREFIX = "S"
@@ -71,12 +79,48 @@ class Counter:
         self.empty = self.c / "empty"
         self.answers = self.c / f"{self.group}.answers.jsonl"
         self.began = self.c / "began.nights.jsonl"
+        self.lessons_file = getattr(args, "lessons_file", None)
+        self.agent = getattr(args, "agent", "hermes")
 
     # -- log ---------------------------------------------------------------------------------
 
     def log(self, line: str) -> None:
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(f"{stamp()} {line}\n")
+
+    # -- the lesson file ---------------------------------------------------------------------
+
+    def lessons_out(self) -> None:
+        """`--lessons-file`: the review's lessons and repeats brought into the person's lesson
+        file. Quiet like everything else here: one log line of counts, or of why nothing was
+        written (a file name and a reason; never a lesson's text)."""
+        if not self.lessons_file:
+            return
+        if not (self.c / "review" / f"{self.group}.review.lessons.jsonl").is_file():
+            return  # nothing reviewed yet
+        try:
+            from satis_lessons import store
+        except ImportError:
+            self.log("lessons file not written: the `satis_lessons` folder is not beside `satis_counter`")
+            return
+        try:
+            got = store.bring(self.c, self.group, self.agent, self.lessons_file)
+        except store.LessonsError as ex:
+            said = " ".join(str(ex).replace(str(Path.home()), "~").split())[:300]
+            self.log(f"lessons file not written ({said}); tried again on the next run")
+            return
+        except Exception as ex:
+            self.log(f"lessons file not written ({type(ex).__name__}); tried again on the next run")
+            return
+        self.log(
+            f"lessons file: {got['added']} lessons added, {got['said_again']} repeats added, "
+            f"{got['skipped']} left out; it holds {got['lessons']} ({got['kept']} kept)"
+            + (
+                f"; {got['warnings']} lines draw a warning (`python -m satis_lessons check` says which)"
+                if got["warnings"]
+                else ""
+            )
+        )
 
     # -- (2) sessions and import -------------------------------------------------------------
 
@@ -115,6 +159,8 @@ class Counter:
             if latest is None and ids:
                 with contextlib.suppress(OSError, ValueError):
                     latest = json.loads(mark.read_text())  # a number or a text, as the database holds it
+                if isinstance(latest, bool) or not isinstance(latest, (int, float, str)):
+                    latest = None  # not what this counter writes there: as if no start was noted
             if latest is not None:
                 new = db.execute(
                     f"SELECT id FROM sessions WHERE started_at > ? AND {skip[0]} ORDER BY started_at, id",  # noqa: S608
@@ -213,6 +259,28 @@ class Counter:
         with open(self.usage) as f:
             return sum(r["inp"] + r["cread"] + r["cwrite"] for r in map(json.loads, f) if r["t"] >= since)
 
+    def week_clears(self, need: float) -> str:
+        """About when the weekly cap lets a call of `need` tokens through: the time the oldest
+        calls of the last 7 days have left them."""
+        since = time.time() - 7 * 86400
+        try:
+            with open(self.usage) as f:
+                rows = sorted(
+                    (r["t"], r["inp"] + r["cread"] + r["cwrite"])
+                    for r in map(json.loads, f)
+                    if r["t"] >= since
+                )
+        except (OSError, ValueError, KeyError, TypeError):
+            rows = []
+        left = sum(n for _, n in rows)
+        when = time.time()
+        for t, n in rows:
+            if left < WEEK_TOKENS and left + need <= WEEK_TOKENS:
+                break
+            left -= n
+            when = t + 7 * 86400
+        return datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
+
     def call(self, case: str, prompt: str, tag: str) -> tuple[str | None, dict]:
         """One fresh call; usage (numbers only) to usage.jsonl. Returns the answer or None."""
         t0 = time.time()
@@ -252,8 +320,12 @@ class Counter:
         for attempt in (1, 2):
             used = self.week_used()
             if used >= WEEK_TOKENS or used + len(prompt) / CHARS_PER_TOKEN > WEEK_TOKENS:
-                self.stop.write_text(f"week cap: {used:,} input tokens in 7 days\n")
-                return f"week cap reached ({used:,} input tokens in 7 days): STOPPED", None
+                # Not a stop: the cap clears by itself, so the counter waits and says until when.
+                until = self.week_clears(len(prompt) / CHARS_PER_TOKEN)
+                return (
+                    f"week cap reached ({used:,} input tokens in 7 days): no call now; "
+                    f"it goes on by itself from about {until}"
+                ), None
             if state["calls"] + 1 > max_calls or state["chars"] + len(prompt) > max_chars:
                 return f"night cap reached before {case} (waits for the next night)", None
             state["calls"] += 1
@@ -269,15 +341,19 @@ class Counter:
     def run(self) -> None:
         # (1)
         if self.stop.exists():
-            # An earlier version stopped for good when a reviewed night had changed; that stop is lifted.
+            # An earlier version stopped for good on a changed night or the weekly cap; that stop is lifted.
             try:
-                ours = self.stop.read_text(errors="replace").startswith(CHANGED_STOP)
+                was = self.stop.read_text(errors="replace")
             except OSError:
-                ours = False
-            if not ours:
+                was = ""
+            if not was.startswith(LIFTED_STOPS):
                 return
             self.stop.unlink()
-            self.log("resumed: a changed night no longer stops the counter; it is asked again")
+            self.log(
+                "resumed: the weekly cap no longer stops the counter; it waits and goes on by itself"
+                if was.startswith("week cap:")
+                else "resumed: a changed night no longer stops the counter; it is asked again"
+            )
         self.empty.mkdir(mode=0o700, exist_ok=True)
         done_file = self.c / "first-night.done"
         first = not done_file.exists()
@@ -369,6 +445,7 @@ class Counter:
                     "their stored text changed): each is asked again, and so are the nights after it "
                     "whose lessons differ; the earlier answers stay in the answers file, unused.\n"
                 )
+        self.lessons_out()
 
 
 #: The review's counts were written for a person running it by hand; the nightly log says the same in
@@ -400,7 +477,9 @@ def why(rec: dict) -> str:
     if rec.get("err"):
         return f"`claude` reported an error (signed out, or a limit reached?); {BY_HAND}"
     if rec.get("stop") not in (None, "end_turn"):
-        return f"the answer stopped early ({str(rec['stop'])[:40]})"
+        # the reason as the model's API names it, letters and `_` only: nothing else reaches the log
+        named = re.match(r"[a-z_]{0,40}", str(rec["stop"])).group()
+        return f"the answer stopped early ({named or 'no reason given'})"
     return "the answer was empty"
 
 
@@ -422,6 +501,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--first-sessions", type=int, default=10, help="on the first run, how many of the latest sessions"
     )
+    p.add_argument(
+        "--lessons-file", help="also keep a lesson file (satis-lessons/1) current; outside any repository"
+    )
+    p.add_argument("--agent", default="hermes", help="the label this agent has in the lesson file")
     return p
 
 

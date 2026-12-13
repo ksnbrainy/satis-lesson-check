@@ -1,0 +1,178 @@
+# The lesson file: `satis-lessons/1`
+
+A lesson is one sentence a person had to tell their agent: a correction worth keeping. This page
+is the contract for the file that holds them. It is written so that someone else's tool can read
+and write the file without ours.
+
+Status: the format, its checker and the block are built and tested on made-up lessons, and the
+file has been filled from one agent's nightly counter (ours). The Hermes check reads it when its
+`lessons_file` points at one (tested on made-up lessons, not yet run on a live agent). Nobody
+outside the project has used it yet. The code is the `satis_lessons` folder (standard-library
+Python).
+
+## The file
+
+- Plain text, UTF-8, one JSON object a line. Empty lines are ignored.
+- **Line 1 is the header** and names the format: `{"format": "satis-lessons/1"}`.
+- **Every further line is one lesson.** Only `id` and `text` are required, so a lesson can be
+  typed by hand: `{"id": 12, "text": "Answer in one line unless I ask for more."}`
+- The file is the person's. It lives in a private folder outside any repository, mode 600.
+
+### Header
+
+| Field | Meaning |
+|---|---|
+| `format` | `satis-lessons/1`. A reader refuses any other value, including a later `satis-lessons/N`. |
+| `next_id` | The next unused `id`. Optional in a file typed by hand; a tool that writes the file always sets it, because without it the id of a deleted last lesson would be given out again. |
+| `seen` | Optional. For each agent label, the `from_key` of every lesson already brought in from that agent's counter (how a deleted lesson stays deleted). |
+| `counted_to` | Optional. For each agent label and counter group, the start (seconds) of the latest working stretch that gave a correction and whose repeats are already in `said_again` (how a repeat is counted once). |
+
+### Lesson
+
+| Field | Required | Meaning | When left out |
+|---|---|---|---|
+| `id` | yes | A whole number, 1 or more, unique in the file, never changed or reused. | |
+| `text` | yes | One sentence in the person's sense: one line, at most 300 characters (Unicode code points). | |
+| `kind` | no | `reply` (how the agent should answer or behave) or `step` (about a tool call). | `step` if `tool` names a tool, else `reply` |
+| `tool` | no | A list of tool names the lesson is about. `[]` means any. Always a list. | `[]` |
+| `learned` | no | The day it was first said, `YYYY-MM-DD` (from a counter: the local date the working stretch began). | no date |
+| `from` | no | The agent it was learned on: a label the person chose. | not known |
+| `from_key` | no | What that agent's counter knows it by: a short string without spaces, set by the importing tool, opaque to everyone else. Not the counter's number, which moves. | |
+| `said_again` | no | A list of `{"on": day, "agent": label, "n": how often that day}`: each time the person had to say it again. `agent` and `n` are optional (`n` is 1). | `[]` |
+| `scope` | no | `"all"`, or a list of agent labels the lesson is for. | `all` for a `reply` lesson; the `from` agent alone for a `step` lesson that has one |
+| `state` | no | `"kept"`, `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
+| `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it). | `written` |
+
+A **label** is 1 to 32 characters: lower-case letters, digits, `.`, `_`, `-`, starting with a
+letter or digit (`hermes`, `claude-code`). It is a name the person picks for an agent, never a
+path, a host or an account.
+
+Why a `step` lesson stays with its agent by default: it names one harness's tool, and another
+agent's tools have other names. A `reply` lesson is about the person and should hold anywhere.
+That default is our guess, not a measured result; `scope` overrides it per lesson.
+
+## Rules for any tool that touches the file
+
+1. **Ignore what you do not know.** Unknown fields are allowed on the header and on a lesson, and
+   a tool that rewrites a line keeps them.
+2. **A hand edit is never overwritten.** On a lesson already in the file, a tool does not change
+   `text`, `kind`, `tool`, `scope` or `state`. It may add new repeats to `said_again`, each
+   once: an entry the person removed or lowered is not put back. A lesson line it has no reason
+   to change is written back exactly as it was (the header is written again, empty lines are
+   dropped, line ends become a line feed).
+3. **A deleted lesson stays deleted.** A tool that imports from an agent records how far it has
+   read (`seen`) and does not bring back what it has already seen. To stop a lesson but keep
+   its history, set `"state": "retired"` instead of deleting the line.
+4. **Never write over a file you cannot read, or that changed while you worked.** If the file
+   fails the check, stop and say which line; do not repair it. Before replacing the file, look
+   again: if it is no longer what you read, write nothing.
+5. **No field holds a path, an account, a host or a message.** `text` is the lesson, not the
+   conversation it came from. The checker warns on an e-mail address or a home folder's path in
+   `text`; it cannot know more than that, so the person reads their own file.
+6. **Logs and reports say counts, lines and field names, never `text`.**
+
+## What `said_again` is and is not
+
+It is the evidence that a lesson did not hold: the person said the same thing again. With
+`origin: counted` it comes from a review of the agent's stored history by a model, so it is a
+model's reading of what counts as "the same correction", not a fact. With `origin: reported` it is
+only what the agent chose to report about itself, which is a floor at best. A reader that shows
+these numbers should say which of the two it is showing and never add them together.
+
+## The block
+
+For an agent that only has an instructions or memory field, the same lessons as one plain block:
+
+```
+# Standing lessons
+
+Corrections the person gave in earlier work, most recently said first. They hold unless the person says otherwise in this conversation.
+
+- [12] Answer in one line unless I ask for more.
+- [7] Run the tests before saying it is done. (about: terminal)
+```
+
+Kept lessons in the agent's scope, most recently said first, the number in brackets being the
+lesson's `id`. With a size limit or `--limit`, whole lessons are left out from the end and the
+last line says how many. Lessons said on the same day are ordered by `id`, the newer first.
+
+What to expect of it: on our own agent, for tool steps, lessons that were only placed in the
+prompt changed the step in 1 of 10 cases where the same lessons asked as a check before the step
+changed 6 of 10 (one agent, one person, stored cases). For replies we have no measurement. The
+block is the weakest way to deliver a lesson, and the only one some agents allow.
+
+## Commands
+
+```
+python -m satis_lessons check FILE
+python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group A]
+python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
+```
+
+(Run with the folder that holds `satis_lessons` on `PYTHONPATH`. Standard library only; `check` and
+`block` were also run on Python 3.9.)
+
+- `check` prints each problem as `error|warning: line N: what` (`file:` in place of `line N:`
+  for a problem of the file as a whole), then one line of counts. Exit 0 when valid (warnings
+  allowed), 1 when not, 2 when the file cannot be read at all.
+- `from-counter` brings the nightly counter's lessons and repeats (`COUNTER_FOLDER/review/`) into
+  FILE, by the rules above; FILE is made when it is not there. Run it again any time: a second run
+  with nothing new changes nothing. A counter lesson over 300 characters is left out and counted,
+  not cut. If any lesson draws a warning (an address or a home path in its text), the last line
+  says how many.
+  - **It knows a counter's lesson by where it was first said** (the counter's group, the session
+    and the position of the person's message, as a short hash in `from_key`), not by the counter's
+    number. The counter numbers its lessons again on every run, and the numbers move when an
+    earlier stretch is reviewed again or a session is imported late. (Found by an independent
+    review of the first draft, which matched by number: a deleted lesson could come back and a
+    new one be dropped.) It does not compare texts, since a hand-edited text is allowed to differ.
+  - **Repeats are counted once**, from stretches that started after the last one already counted
+    (`counted_to`: the latest stretch that gave a correction; a stretch the counter lists but
+    has not read yet does not move it, so its repeats count when it is read). So a repeat you
+    removed stays removed. The price: a session imported late, whose stretches lie before that
+    mark, adds its lessons but not its repeats, and a stretch read a second time because its
+    text changed adds no repeats it did not have the first time; `said_again` is then a floor.
+  - **A counter from before lessons carried their tool** writes lessons with no `tool` field, and
+    all of them would come in as `reply`. For those only, the tool is read from the step the
+    lesson corrected, in the counter's `import/` folder, and a line says how many. (Found on our
+    own counter: 40 reply and 0 step where 5 corrected a tool call.) A lesson already in the
+    file keeps its kind: change it by hand, or start a new file.
+  - `--group` (default `A`) names which of the counter's groups to read; each group's lessons are
+    kept apart under the same agent label.
+  - A file written by the first draft (a header with `imported` and no `seen`) is refused with a
+    line saying so; no such file exists outside our tests.
+- `block` prints the block, or writes it with `--out` (outside any repository).
+
+## The Hermes check reads it
+
+Point the check's `lessons_file` at a lesson file and it uses the file instead of the counter's
+own: it knows the file by the `format` on line 1 (any other `format` value gives no lessons, so
+no check). What that changes for the person, compared with the counter's files:
+
+- **A retired, replaced or deleted lesson stops being checked at the next tool call**, and an
+  edited `text` is what the check reads. The counter's own files are rewritten every night.
+- **Scope holds:** only lessons for this agent's label are used (setting `agent`, default
+  `hermes`), so a `step` lesson learned on another agent stays there.
+- **The gate:** a `step` lesson opens the default `tool` gate for the tools it names, or for
+  every tool when it names none. A `reply` lesson is among the lessons the check reads but never
+  opens the gate by itself: it is about how to answer, and the check runs before tool calls.
+- The 12 most recently said are used, ordered as `block` orders them.
+
+The nightly counter keeps the file current by itself when it is run with `--lessons-file FILE`
+(and `--agent LABEL`, default `hermes`): after each night it does what `from-counter` does, with
+its own folder and group, and writes one line of counts to its log. If the file cannot be read or
+was edited at that moment, nothing is written, the log says why, and the next night tries again.
+
+**While a stretch waits to be read again** (its session went on after its review), the counter's
+own lessons file leaves out the lessons that stretch and the later ones gave. The lesson file
+does not: a lesson once brought in stays until the person retires or deletes it. So a check
+pointed at the lesson file keeps all its lessons on such a night.
+
+The check reads the file more leniently than `check` does, because it runs before a tool call
+and must never stop the agent: a line that is not a lesson is passed over, and a `state` that is
+not exactly `kept` counts as not kept. Run `check` after a hand edit to see what was passed over.
+
+## Changes to the format
+
+A change that an existing reader would misread gets a new name (`satis-lessons/2`). Adding an
+optional field does not: readers ignore what they do not know.

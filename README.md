@@ -96,6 +96,8 @@ PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_co
 | `--claude` | `claude` | the `claude` command; under cron, its full path |
 | `--group` | `agent` | a name for this agent, used in file names |
 | `--first-sessions` | 10 | on the first run, how many of your latest sessions it starts from; later runs take only sessions started after those |
+| `--lessons-file` | none | also keep your lessons in a file you own and may edit (see "Your lessons as a file you own"); a full path outside any git repository |
+| `--agent` | `hermes` | the label this agent has in that file (lower-case letters, digits, `.`, `_`, `-`) |
 
 Sessions started by cron jobs, one-shot runs, delegated sub-agents and kanban tasks are left out: it
 counts only sessions with a person in them.
@@ -111,7 +113,8 @@ the review (`review/`: nights, corrections, lessons). Beside them: its token use
 only) and `counts.log`, which holds counts and status lines only. Files are made readable by you only.
 
 **Caps, fixed in the code.** 6 calls and 540,000 prompt characters a night (the first night: 16 calls
-and 900,000); at most 1,000,000 input tokens in any 7 days, after which it stops itself. A stretch
+and 900,000); at most 1,000,000 input tokens in any 7 days: past that it makes no call, writes one line a night saying
+from about when it goes on, and goes on by itself. A stretch
 longer than 300,000 characters in short form (several hundred steps with no four-hour pause) is read as
 its beginning and its end, half each; the log says how many events in the middle were not read, and a
 correction there is not counted. A failed call is sent once more; then the night ends and the
@@ -120,14 +123,18 @@ error it reported, no answer in 30 minutes). The first night's larger caps hold 
 so a first run whose calls all fail (no `claude` found, say) does not use them up.
 
 **When it fails** it fails quiet: one line in `counts.log`, exit 0, nothing else touched. To stop it,
-create the file `STOPPED` in `--dir` (it also writes that file itself when a cap is hit); delete the
-file to let it run again.
+create the file `STOPPED` in `--dir`; delete the file to let it run again. (It writes that file itself
+only for something a person must look at: one ask over 400,000 characters. The weekly cap is not such a
+thing: it waits.)
 
 **A chat that goes on after its review.** A stretch is reviewed once it has been quiet for four hours.
 If more lands in it later without starting a new stretch (the agent finishing something by itself, say),
 or the agent rewrites its stored text, the stretch is no longer what was reviewed. The counter then asks
 that stretch again on the next run, and any later stretch whose lessons differ because of it, within the
-same nightly caps; the log says how many. The earlier answer stays in the answers file, unused. Until it is answered again, the lessons that stretch and the stretches after it gave are left out of the lessons file and of the counts (so a check that reads the file asks about fewer lessons for a night or two). (The
+same nightly caps; the log says how many. The earlier answer stays in the answers file, unused. Until it
+is answered again, the lessons that stretch and the stretches after it gave are left out of the lessons
+file and of the counts (so a check that reads the file asks about fewer lessons for a night or two;
+a check that reads your own lesson file, below, keeps them all). (The
 first published version stopped for good here; this one lifts such a stop by itself.)
 
 **A session you delete.** A session the counter has already read keeps its last copy in `--dir/import`,
@@ -145,6 +152,35 @@ the person corrected, read from the session record, so the default gate checks o
 The `tool` field is always a list. A lesson about something the agent said (no tool was called), or one
 whose corrected step the review did not name, has an empty list and is checked only with `gate: all`.
 When a step made several tool calls, the first one is recorded.
+
+## Your lessons as a file you own
+
+The counter's own lessons file is rewritten every night from the model's reading: you cannot edit it,
+and a lesson you disagree with comes back. Run the counter with `--lessons-file /full/path/to/lessons.jsonl`
+and it also keeps a second file that is yours. One line a lesson, plain JSON, in a documented format
+(`satis-lessons/1`; the whole contract is one page, [`lesson-format.md`](lesson-format.md), written so
+that another tool can read and write the file without ours).
+
+- **Each night's new lessons are added, and each time you had to say one again is noted on it**
+  (`said_again`). The log gets one line of counts.
+- **What you change stays changed.** Reword a lesson's `text`; set `"state": "retired"` to stop using
+  it but keep its history; delete its line and it does not come back. A lesson you typed in yourself
+  (`{"id": 41, "text": "Answer in one line unless I ask for more."}`) is a lesson like the others.
+- **Point the check at it** (`lessons_file`, same path) and your edits take effect at the next tool
+  call: a retired lesson is no longer checked, a reworded one is what the check reads.
+- **Take them to another agent.** `python -m satis_lessons block FILE` prints the kept lessons as one
+  plain block for an agent that only has an instructions or memory field. On our own agent, lessons
+  that were only placed in the prompt changed a tool step far less often than the same lessons asked
+  as a check (1 of 10 against 6 of 10; one agent, one person), so expect little of the block. It is
+  what such agents allow.
+- `python -m satis_lessons check FILE` after a hand edit says by line what a reader would pass over
+  (it never prints a lesson's text).
+
+The file holds your words, so it is refused inside a git repository and is readable by you only. If
+it cannot be read, or you saved an edit at the very moment the counter wrote, nothing is written, the
+log says why and the next night tries again. Where this stands: built, tested on made-up lessons and
+filled once from our own counter (40 lessons); no one outside the project has used it, and no agent
+other than Hermes writes to it yet.
 
 ## The weekly receipt
 
@@ -236,7 +272,8 @@ something on the agent (a model, a shorter context):
 | Setting | Default | What it does |
 |---|---|---|
 | `mode` | `off` | `off`: nothing runs. `observe`: check and log, never stop a call. `block`: stop a call the check turned, with a message the agent sees |
-| `lessons_file` | none | the lessons file; none means no check |
+| `lessons_file` | none | the lessons file (the counter's, your own lesson file, or one you wrote); none means no check |
+| `agent` | `hermes` | with your own lesson file: the label of this agent; lessons scoped to another agent are not used |
 | `gate` | `tool` | check only calls of tools a lesson names (a lesson without `tool` always lets the check run); `all`: check every call |
 | `history_chars` | 4000 | characters of the session's end the check reads (500 to 20000) |
 | `task` | `satis_lesson_check` | the auxiliary slot the check's model call uses |
