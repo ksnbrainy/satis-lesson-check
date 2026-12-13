@@ -10,7 +10,8 @@ back: those are your chats' content, so that page is for you.
 
 The week is the `--days` (default 7) whole days before `--until` (default: today, local time); the
 same number of days before that is shown beside it. A correction belongs to the day its stretch of
-work began.
+work began. One exception: with no `--until`, on the day of the counter's own first run, today is
+counted too (and the page says so), so that the first night's calls are on the page at once.
 
 What the agent itself cost is on the page when `python -m satis_counter.cost` has written
 `<dir>/cost/runs.jsonl`: by class of call, with the mean prompt size per call. `--prices FILE` gives
@@ -713,6 +714,14 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "Counts and dates only."
         if not with_text
         else "THIS PAGE HOLDS TEXT FROM YOUR CHATS (--with-text). Share the plain page instead.",
+        *(
+            [
+                "The counter first ran today, so today is counted here. From tomorrow the page ends",
+                "with the day before it is printed (or the day before --until).",
+            ]
+            if found.get("today_counted")
+            else []
+        ),
         "",
         "Words on this page. The agent: the AI agent this add-on is installed on, named "
         f"`{found['group']}` here.",
@@ -854,7 +863,13 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        until = date.fromisoformat(args.until) if args.until else date.fromtimestamp(time.time())
+        today = date.fromtimestamp(time.time())
+        until = date.fromisoformat(args.until) if args.until else today
+        # The period ends yesterday, so on the day of the counter's first night the page would say
+        # "0 model calls" beside a log that says otherwise: that one day, today is counted too.
+        first_day = not args.until and _first_run(Path(args.dir).expanduser()) == today.isoformat()
+        if first_day:
+            until = today + timedelta(days=1)
         found = gather(
             Path(args.dir),
             until=until,
@@ -868,6 +883,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)
         return 2
+    found["today_counted"] = first_day
     if args.json:
         for period in ("review", "review_before"):
             found[period] = {key: value for key, value in found[period].items() if key != "texts"}

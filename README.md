@@ -32,14 +32,26 @@ python3.12 -m satis_counter.receipt --dir ~/agent-counter
 ```
 
 Command 1 prints the sample page from made-up data: no model, nothing read, nothing kept. Command 2
-takes a few minutes. When it ends, the last lines of `~/agent-counter/counts.log` say what the first
-night found, in counts only, like this:
+takes a few minutes (with 2 short chats, under a minute). When it ends, the last lines of
+`~/agent-counter/counts.log` say what the first night found, in counts only. This is a real first
+night on two chats (5 model calls):
 
 ```
-=== 2027-01-11 21:40 night (first): night done; calls 5; prompt characters 181,300; input tokens 64,900 (week 64,900)
+=== 2026-12-13 11:08 night (first): night done; calls 5; prompt characters 132,017; input tokens 64,945 (week 64,945)
+  agent: 5 nights in 2 sessions (S01 2, S02 3); the review asks hold 125,512 characters of the sessions in all, and each also carries up to 100 lessons of at most 200 characters.
+  sizes in night order: 6,340, 15,045, 87,220, 5,660, 11,247.
   reviewed 5 of 5 nights.
-  7 corrections (...); ...; 6 lessons kept in all, 6 in the set now; 1 corrections say a kept lesson again (...).
+  9 corrections (2 typed into a running turn); 9 name the agent step they are about; 7 lessons kept in all, 7 in the set now; 0 corrections say a kept lesson again (0 of them with a step).
+  left out: 0 answers with no list to read; 0 corrections not at a person's message of that night; 0 steps and 0 lesson numbers that do not fit (the correction is kept without them).
+  in the 0 nights since the counter's first night (0 reviewed): 0 corrections; 0 say a kept lesson again (0 of them with a step).
+  all 5 nights are reviewed.
 ```
+
+The line to read is the one with "corrections": how many times you corrected the agent, how many
+lessons were kept, and how many corrections said a kept lesson again. The line "in the 0 nights since
+the counter's first night" is all zeros on the first night; it starts to count from the second.
+Command 3 on the same day counts today too and says so in its second line; from the next day the page
+ends with the day before.
 
 ("night done" means everything waiting was read. Any other ending names its reason, and the next run
 goes on from there. A "night" is one stretch of chats with no pause over four hours.) The lessons it
