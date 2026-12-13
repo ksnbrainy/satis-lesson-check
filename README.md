@@ -363,23 +363,33 @@ PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_co
   --projects /full/path/to/one/project/folder --count-only
 ```
 
+Which folder is which project: Claude Code names each folder after the project's full path, with
+every character that is not a letter, a digit or a dash (slashes, dots, spaces, underscores, `@`)
+turned into a dash (a project in `/srv/code/my_shop.v2` is the folder `-srv-code-my-shop-v2`; a
+double dash is normal), so `ls ~/.claude/projects` shows them by name.
+
 It labels the sessions, prints how many sessions, events and characters it would read, how many
 sessions it left out and why, and how large the next ask would be. The same command without
 `--count-only` is the nightly run (it asks through the `claude` command, as for Hermes; schedule it
 the same way). Use a counter folder of its own for each agent, and give `--agent claude-code` so the
-lessons carry that label in your lesson file.
+lessons carry that label in your lesson file. (Here `--agent` takes the label alone; on the page for
+several agents below it takes `LABEL=FOLDER`.)
 
 **Four things to know before you trust a number:**
 
 - **The layout of these session files is not documented by their vendor** and can change with any
   release of Claude Code. We read it from third-party descriptions and from one real folder (counts
-  only). A line the reader does not understand is left out and counted ("not readable"), never
-  guessed at. If that count is not 0, or the counts look wrong after an update, stop and tell us.
+  only). A line that cannot be read as JSON is left out and counted as "not readable"; a line of a
+  kind the counter has no use for (the program's own bookkeeping) is counted under "other kinds",
+  never guessed at. "Other kinds" is normally large (more than half the lines on the folder we
+  counted) and is no fault. **Stop and tell us if "not readable" is above 0, or if the events fall
+  to nearly nothing after an update of Claude Code.**
 - **"A person's session" means only "not started through the SDK".** A session a script started
   (`claude -p`, the SDK) is marked in its file, and the counter leaves it out, because its first
   message is a brief and not something you said; the run says how many it left out.
   `--include-scripted` reads them too. A session that another program opened in the desktop app is
-  not marked, and counts as yours. If programs drive your Claude Code, the corrections found may not
+  not marked, and counts as yours; so does `claude -p` run by anything the desktop app started (the
+  app puts its own mark on every process under it; seen on one machine). If programs drive your Claude Code, the corrections found may not
   be a person's.
 - **Helper agents' spend is left out unless you ask.** Sub-agents a session started keep their own
   files beside it. They are never read for text, and the cost (below) does not open them by default:
@@ -433,6 +443,33 @@ log), `--prices FILE`, `--until`, `--days`, `--json`.
 
 This part is the least tried: one real folder, counts only, and no full night on anyone's real
 Claude Code sessions yet.
+
+### If you also use Claude Code: giving it your lessons (early)
+
+The folder holds two hook commands for Claude Code, `python -m satis_claude_code session-start` and
+`pre-tool`. The first places your kept lessons at the start of each session, from the same lesson
+file; the second gives a planned tool call a second look, watch-only by default. Settings to paste,
+what they do not do, and what has been tried (one real session) are on their own page:
+[`claude-code.md`](claude-code.md). The Hermes plugin is not changed by them.
+
+### What you wrote about yourself (early)
+
+A second file you own, beside the lesson file: one sentence an entry, a preference or a fact
+(`satis-about/1`; contract and commands: [`about-format.md`](about-format.md)). Only you add entries
+(`python -m satis_lessons.about add FILE "I like short answers."`); no review and no agent writes
+there. **Today only the Claude Code hook places it** (`session-start --about-file`). The Hermes
+plugin does not: on Hermes you paste the output of `python -m satis_lessons.about block FILE`
+yourself. The file goes into an agent's instructions and so to its model provider; the page lists
+what must never be in it.
+
+The weekly receipt counts it when given the file (`--about-file FILE`, and `--starts-log FILE` for
+the hook's `starts.jsonl`): entries kept, how many you have not confirmed in 90 days, at how many
+session starts the agent was given entries, and how many of your preferences you still had to say.
+It never says an entry was followed: given, and what you had to say anyway, is all that can be
+counted. The receipt's days end yesterday, and it needs a counter folder with a finished night. For
+today's session starts, or if Claude Code is the only agent you use,
+`python -m satis_lessons.about summary FILE --starts /your/folder/claude-code-check/starts.jsonl`
+prints the same lines for the 7 days ending today, with no counter at all.
 
 ## Settings
 

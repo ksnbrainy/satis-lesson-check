@@ -15,9 +15,9 @@ its stored record is never added to one known only from your lesson file. And it
 for a lesson learned on one agent and said again on another unless your lesson file notes it:
 each counter reads one agent's record and knows only that agent's lessons.
 
-`--check-log LABEL=FILE` is that agent's check log. When a file `starts.jsonl` lies beside it (a
-log of session starts; nothing in this folder writes one yet), the page says how often lessons
-were placed at a session's start.
+`--check-log LABEL=FILE` is that agent's check log. When a file `starts.jsonl` lies beside it (the
+log of session starts that `python -m satis_claude_code session-start --dir` writes; see
+`claude-code.md`), the page says how often lessons were placed at a session's start.
 """
 
 from __future__ import annotations

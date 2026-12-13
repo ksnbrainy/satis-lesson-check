@@ -2,6 +2,7 @@
 
     python -m satis_counter.receipt --dir ~/agent-counter [--check-log FILE] [--prices FILE]
         [--until 2026-12-14] [--lessons-file FILE [--agent hermes]]
+        [--about-file FILE [--starts-log FILE]]
 
 It reads only: the counter's folder (`--dir`) and, if given, the check's log and your lesson file.
 It calls no model and writes nothing; the page goes to standard output. The page holds counts and
@@ -22,6 +23,12 @@ model name prices every model not named); without it the page shows tokens.
 `--lessons-file FILE` is the lesson file you own (the counter's `--lessons-file`): the page then
 names a lesson that came back by its number in your file and says whether you still keep it, so the
 page and the file agree. `--agent` is the label the counter writes under (default `hermes`).
+
+`--about-file FILE` is the file of what you wrote about yourself (`satis-about/1`, the page
+`about-format.md`): the page then counts its entries, and, with `--lessons-file`, how many of your
+preferences you still had to say. `--starts-log FILE` is a `starts.jsonl` written by an adapter that
+places the file at a session's start (the Claude Code hook's `--dir`): the page then says at how
+many session starts the agent was given entries. Given is all it says: never that an entry was used.
 """
 
 from __future__ import annotations
@@ -402,6 +409,68 @@ def _lesson_file(
     }
 
 
+def _about_file(
+    path: Path | None, starts: Path | None, lessons_file: Path | None, until: date, days: int
+) -> dict[str, Any] | None:
+    """The about file's lines for the page: numbers and the lines themselves, never an entry's text.
+
+    The lines are the about module's own (`summary`), over the page's days. A file that cannot be
+    read is `{"read": False, "why": ...}`; a lesson file or a start log that cannot be read costs
+    only its own line.
+    """
+    if path is None:
+        return None
+    try:
+        from satis_lessons import about
+        from satis_lessons import store as lessons
+    except ImportError:
+        return {"read": False, "why": "the `satis_lessons` folder is not beside `satis_counter`"}
+
+    def said(error: Exception) -> str:
+        return " ".join(str(error).replace(str(Path.home()), "~").split())[:300]
+
+    try:
+        held = about.read(path)
+    except lessons.LessonsError as error:
+        return {"read": False, "why": said(error)}
+    last = until - timedelta(days=1)
+    first = until - timedelta(days=days)
+    notes: list[str] = []
+    rows = None
+    if lessons_file is not None:
+        try:
+            rows = lessons.read(lessons_file).lessons
+        except lessons.LessonsError:
+            notes.append("  Your lesson file could not be read, so nothing is said about corrections.")
+    logged = None
+    if starts is not None:
+        try:
+            logged = about.read_starts(starts)
+        except lessons.LessonsError as error:
+            notes.append(f"  The start log could not be read ({said(error)}): nothing is said about given.")
+    lines = about.summary(held, rows, days, last, logged)
+    if rows is None and lessons_file is not None:
+        lines = [line for line in lines if not line.startswith("  No lesson file was read")]
+    return {
+        "read": True,
+        "counts": about.counts(held, last),
+        "given": about.given(logged, first, last) if logged is not None else None,
+        "said_anyway": about.said_anyway(held, rows, first.isoformat(), last.isoformat())
+        if rows is not None
+        else None,
+        "lines": lines + notes,
+    }
+
+
+def _about_lines(found: dict[str, Any]) -> list[str]:
+    own = found.get("about")
+    if not own:
+        return []
+    if not own["read"]:
+        return ["", f"What you wrote about yourself: the file could not be read ({own['why']})."]
+    return ["", *own["lines"]]
+
+
 def gather(
     folder: Path,
     *,
@@ -412,6 +481,8 @@ def gather(
     prices: Path | None = None,
     lessons_file: Path | None = None,
     agent: str = "hermes",
+    about_file: Path | None = None,
+    starts_log: Path | None = None,
 ) -> dict[str, Any]:
     """Everything the page says, as numbers: this week and the same number of days before it."""
     folder = Path(folder).expanduser()
@@ -425,7 +496,9 @@ def gather(
     before = datetime.combine(until - timedelta(days=2 * days), datetime.min.time()).timestamp()
     review = _review(folder, group, start, end, before)
     review_before = _review(folder, group, before, start, before)
+    own = _about_file(about_file, starts_log, lessons_file, until, days)
     return {
+        **({"about": own} if own is not None else {}),
         "method": "weekly-receipt-v1",
         "group": group,
         "from": (until - timedelta(days=days)).isoformat(),
@@ -797,6 +870,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             "agent's stored chats."
         )
     lines += _lesson_file_lines(found)
+    lines += _about_lines(found)
     lines.append("")
     check = found["check"]
     if check is None:
@@ -874,6 +948,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--group", help="the agent's name, if the folder holds several")
     p.add_argument("--lessons-file", help="the lesson file you own (the counter's --lessons-file)")
     p.add_argument("--agent", default="hermes", help="the label the counter writes under (default hermes)")
+    p.add_argument("--about-file", help="what you wrote about yourself (satis-about/1): counts only")
+    p.add_argument("--starts-log", help="an adapter's starts.jsonl, for how often the about file was given")
     p.add_argument("--with-text", action="store_true", help="add the words of the lessons that came back")
     p.add_argument("--json", action="store_true", help="the numbers as JSON (never lesson text)")
     return p
@@ -898,6 +974,8 @@ def main(argv: list[str] | None = None) -> int:
             prices=Path(args.prices) if args.prices else None,
             lessons_file=Path(args.lessons_file).expanduser() if args.lessons_file else None,
             agent=args.agent,
+            about_file=Path(args.about_file).expanduser() if args.about_file else None,
+            starts_log=Path(args.starts_log).expanduser() if args.starts_log else None,
         )
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)
@@ -908,6 +986,8 @@ def main(argv: list[str] | None = None) -> int:
             found[period] = {key: value for key, value in found[period].items() if key != "texts"}
         if found["lesson_file"]:
             found["lesson_file"].pop("texts", None)
+        if found.get("about"):
+            found["about"].pop("lines", None)
         for period in ("now", "before"):
             if found["cost"]:
                 del found["cost"][period]["jobs"]
