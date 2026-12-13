@@ -126,37 +126,34 @@ def _asker(ctx: Any, settings: Any, task_registered: bool) -> Any:
     (checked in the harness source, 2026-12-12). `task=` must be the key this plugin registered;
     `model=` is refused unless the operator grants the `llm.model_override` capability (legacy path:
     `plugins.entries.<id>.llm.allow_model_override`); the refusal is then a `model_error`, and the
-    call runs. Without `ctx.llm`, the older
-    `agent.auxiliary_client.call_llm(task=..., messages=..., model=...)` of older harness versions."""
+    call runs. A harness without `ctx.llm` is older than the manifest's `requires_hermes`: the
+    check is then a `model_error` and the call runs (no private harness import is tried)."""
 
     def ask(prompt: str, timeout: float) -> Any:
         messages = [{"role": "user", "content": prompt}]
         llm = getattr(ctx, "llm", None)
-        if llm is not None and callable(getattr(llm, "complete", None)):
-            kwargs: dict[str, Any] = {"messages": messages, "timeout": timeout, "purpose": NAME}
-            if task_registered:
-                kwargs["task"] = settings.task
-            if settings.model:
-                kwargs["model"] = settings.model
-            return _text_of(llm.complete(**kwargs))
-        from agent.auxiliary_client import call_llm  # type: ignore[import-not-found]
-
-        kwargs = {"task": settings.task, "messages": messages, "timeout": timeout}
+        if llm is None or not callable(getattr(llm, "complete", None)):
+            raise RuntimeError("this harness has no ctx.llm")
+        kwargs: dict[str, Any] = {"messages": messages, "timeout": timeout, "purpose": NAME}
+        if task_registered:
+            kwargs["task"] = settings.task
         if settings.model:
             kwargs["model"] = settings.model
-        return _text_of(call_llm(**kwargs))
+        return _text_of(llm.complete(**kwargs))
 
     return ask
 
 
 def register(ctx: Any) -> None:
-    """The harness's entry point: read the settings and, unless the mode is `off`, add the hook."""
+    """The harness's entry point: read the settings and add the hook.
+
+    The hook the manifest declares is always registered, so what registers equals what is declared;
+    with the mode `off` the callback returns at its first line (no file read, no model call, no
+    log) and no auxiliary task slot is added."""
     core = _core()
     settings = core.settings_from(_read_settings(ctx))
-    if settings.mode == "off":
-        return
     db_path, log_file = _default_paths()
-    task_registered = _register_task(ctx, settings.task)
+    task_registered = settings.mode != "off" and _register_task(ctx, settings.task)
     checker = core.Checker(
         settings, _asker(ctx, settings, task_registered), db_path=db_path, log_file=log_file
     )

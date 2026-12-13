@@ -26,8 +26,9 @@ The nightly counter below counts both kinds.
 
 ## What it needs
 
-- Hermes Agent with plugin support (`pre_tool_call` hooks, `ctx.llm`). Checked against the harness
-  source as read on 2026-12-12.
+- Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; the manifest says
+  so as `requires_hermes`). Checked against the harness source as read on 2026-12-12 and
+  2026-12-13; not run on 0.21.6 itself.
 - Python 3.10 or later (the harness's own). Standard library only; nothing to install.
 - A lessons file: one JSON object a line, each with a `text` (the lesson, in a sentence) and optionally
   a `tool` (a tool name or a list of names the lesson is about). For example:
@@ -288,7 +289,7 @@ something on the agent (a model, a shorter context):
 | `gate` | `tool` | check only calls of tools a lesson names (a lesson without `tool` always lets the check run); `all`: check every call |
 | `history_chars` | 4000 | characters of the session's end the check reads (500 to 20000) |
 | `task` | `satis_lesson_check` | the auxiliary slot the check's model call uses |
-| `timeout_seconds` | 20 | a check slower than this, the database read included, lets the call run (kept under the harness's 30 s hook limit) |
+| `timeout_seconds` | 20 | a check slower than this, the database read included, lets the call run; a value over 25 is read as 25 (the harness's own hook limit is 30 s, and past it the harness blocks the call) |
 | `max_checks_per_turn` | 3 | after this many checks in a turn, the rest of the turn runs unchecked |
 | `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | where the log goes |
 | `state_db` | `<hermes home>/state.db` | the session database, opened read-only |
@@ -341,6 +342,12 @@ It fails open: on any error, a timeout, an unreadable answer, no database, no hi
 the call runs and the log says why (`timeout`, `model_error`, `no_lessons`, and so on). A blocked call
 that the agent takes again unchanged in the same turn runs without a second check, so a block cannot
 loop.
+
+One thing to know: Hermes itself blocks a tool call when a hook raises or runs past
+`plugins.hook_callback_timeout` (30 seconds unless you changed it). The check therefore catches every
+error inside itself and gives up by its own clock first (`timeout_seconds`, 20 by default, never more
+than 25). If you have set the harness's limit below 27, set `timeout_seconds` at least 2 seconds under
+it, or a slow model answer would block the call instead of letting it run.
 
 ## Feedback
 

@@ -56,6 +56,12 @@ HISTORY_CHARS_MIN = 500  # the shortest history the check carries
 #: Seconds for the whole check, the read included; under the harness's 30 s hook limit, past which a
 #: hook blocks the call.
 DEFAULT_TIMEOUT = 20.0
+#: The most `timeout_seconds` may be. The harness blocks the tool call when a `pre_tool_call` callback
+#: runs past its own limit (`plugins.hook_callback_timeout`, 30 seconds unless the operator changed
+#: it), so the check must always end before that; a larger setting is read as this.
+MAX_TIMEOUT = 25.0
+#: Seconds the whole callback may run past `timeout_seconds` before it gives up and lets the call run.
+TIMEOUT_MARGIN = 1.0
 REPLY_SHOWN = 1_000  # characters of a suggested reply shown in the block message
 TURNS_KEPT = 256  # turns whose counts are remembered
 LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
@@ -488,8 +494,8 @@ def settings_from(values: Mapping[str, Any]) -> Settings:
         found["task"] = values["task"].strip()
     with contextlib.suppress(TypeError, ValueError):
         seconds = float(values.get("timeout_seconds"))  # type: ignore[arg-type]
-        if 0 < seconds <= 600:
-            found["timeout_seconds"] = seconds
+        if seconds > 0:
+            found["timeout_seconds"] = min(seconds, MAX_TIMEOUT)
     with contextlib.suppress(TypeError, ValueError):
         most = int(values.get("max_checks_per_turn"))  # type: ignore[arg-type]
         if most >= 0:
@@ -583,7 +589,16 @@ class Checker:
         started = self.clock()
         record: dict[str, Any] = {"tool": str(tool_name), "session": _hashed(ids.get("session_id"))}
         try:
-            code, directive = self._check(str(tool_name), args, ids, record, started)
+            # The model call has its own limit inside; this outer one also ends a slow read of the
+            # lessons file or the session database, so the callback returns inside the harness's limit.
+            found: dict[str, Any] = {}  # the worker's own, so one left running never touches `record`
+            code, directive = call_with_timeout(
+                lambda: self._check(str(tool_name), args, ids, found, started),
+                min(self.settings.timeout_seconds, MAX_TIMEOUT) + TIMEOUT_MARGIN,
+            )
+            record.update(found)
+        except CheckTimeout:
+            code, directive = "timeout", None
         except KeyboardInterrupt:
             raise
         except BaseException:  # never let the check stop the agent: a raised callback blocks the call
