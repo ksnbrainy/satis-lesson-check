@@ -116,8 +116,10 @@ create the file `STOPPED` in `--dir` (it also writes that file itself when a cap
 stretch has changed under it); delete the file to let it run again.
 
 **Using its lessons in the check.** Set the check's `lessons_file` to
-`<dir>/review/<group>.review.lessons.jsonl`. These lessons name no `tool`, so with them the default gate
-checks every call (see Cost), or add a `tool` to the lessons in a file of your own.
+`<dir>/review/<group>.review.lessons.jsonl`. Each lesson carries the `tool` of the step
+the person corrected, read from the session record, so the default gate checks only calls of those tools.
+A lesson about something the agent said (no tool was called) has an empty `tool` list and is checked
+only with `gate: all`.
 
 ## Settings
 
@@ -166,8 +168,8 @@ and the call runs).
 
 Each checked call adds one model call with the default 4,000-character history. With the default tool
 gate, the check ran on about 23.5 of every 100 steps of our agent's ordinary work. That rate assumes
-every lesson names its tool; lessons without one are checked on every call, which costs about four
-times as much.
+every lesson names its tool, as the counter's lessons do; a lesson you write yourself without a `tool`
+is checked on every call, which costs about four times as much.
 
 With the default tool gate, at list prices read on 2026-12-12 (no caching), that came to about $0.60
 per 100 agent steps with Claude Opus 5.5 as the check's model, and about $0.30 with Claude Sonnet 5.5.

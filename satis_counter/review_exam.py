@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .session_import import SessionImportError, _inside_repository
-from .step_exam import StepExamError
+from .step_exam import StepExamError, real_step
 
 METHOD = "review-exam-night-v1"
 
@@ -248,9 +248,13 @@ def advance(
                 kept.insert(0, repeats)
             elif text:
                 lesson = len(lessons) + 1
+                # The tool of the corrected step, read from the record (no model names it): what
+                # the check's `tool` gate reads. `[]` when the step was a reply or none was named.
+                shown = str(events_by_i[step].get("text", "")) if step is not None else ""
+                called = real_step(shown)["tool"]
                 lessons.append(
                     {"group": group, "id": lesson, "text": text, "night": night["night"]}
-                    | {"session": night["session"], "at": at, "step": step}
+                    | {"session": night["session"], "at": at, "step": step, "tool": called or []}
                 )
                 kept.insert(0, lesson)
                 del kept[set_max:]
