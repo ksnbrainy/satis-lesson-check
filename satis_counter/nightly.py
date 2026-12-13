@@ -46,6 +46,7 @@ CHARS_PER_TOKEN = 1.8
 NIGHT_CALLS, NIGHT_CHARS = 6, 540_000
 FIRST_CALLS, FIRST_CHARS = 16, 900_000
 ASK_MAX = 400_000
+BODY_MAX = 300_000  # a night longer than this is asked as its beginning and its end
 CHANGED_STOP = "CHANGED:"  # how the stop file began when an earlier version wrote it for a changed night
 WEEK_TOKENS = 1_000_000
 SKIP_SOURCES = ("cron", "oneshot", "subagent", "kanban")
@@ -65,6 +66,7 @@ class Counter:
         self.usage = self.c / "usage.jsonl"
         self.stop = self.c / "STOPPED"
         self.moved = 0  # closed nights the last review step found changed
+        self.cut = (0, 0)  # nights too long to be read whole, and the events left out of them
         self.map = self.c / "label-map.txt"
         self.empty = self.c / "empty"
         self.answers = self.c / f"{self.group}.answers.jsonl"
@@ -98,6 +100,7 @@ class Counter:
         )
         db = sqlite3.connect(f"{self.db.resolve().as_uri()}?mode=ro", uri=True)
         try:
+            latest = None
             if ids:
                 q = ",".join("?" * len(ids))
                 # only placeholders and fixed text go into the SQL; the values are bound
@@ -105,6 +108,14 @@ class Counter:
                     f"SELECT max(started_at) FROM sessions WHERE id IN ({q})",  # noqa: S608
                     ids,
                 ).fetchone()[0]
+            # No labelled session is left in the database (all deleted or pruned): the latest
+            # start seen by an earlier run stands in; with none noted, the latest sessions are
+            # taken as on a first run.
+            mark = self.c / "latest-start"
+            if latest is None and ids:
+                with contextlib.suppress(OSError, ValueError):
+                    latest = json.loads(mark.read_text())  # a number or a text, as the database holds it
+            if latest is not None:
                 new = db.execute(
                     f"SELECT id FROM sessions WHERE started_at > ? AND {skip[0]} ORDER BY started_at, id",  # noqa: S608
                     (latest, *skip[1]),
@@ -114,6 +125,15 @@ class Counter:
                     f"SELECT id FROM sessions WHERE {skip[0]} ORDER BY started_at DESC, id DESC LIMIT ?",  # noqa: S608
                     (*skip[1], self.first_sessions),
                 ).fetchall()[::-1]
+            known = [*ids, *(sid for (sid,) in new)]
+            if known:
+                q = ",".join("?" * len(known))
+                top = db.execute(
+                    f"SELECT max(started_at) FROM sessions WHERE id IN ({q})",  # noqa: S608
+                    known,
+                ).fetchone()[0]
+                if top is not None and (latest is None or top >= latest):
+                    mark.write_text(json.dumps(top) + "\n")
         finally:
             db.close()
         if not self.map.exists():
@@ -134,13 +154,14 @@ class Counter:
 
         A session that is no longer in the database (deleted, or pruned by the agent) keeps the
         files of its last import, so its nights and lessons stay counted; how many is returned.
-        One that was never imported and cannot be read is a fault and raises."""
+        One that was never imported is a fault and raises, and so does a database that cannot be
+        read (locked by the running agent, or changed by an update of it): that is not "gone"."""
         out = self.c / "import"
         gone = 0
         for label, _profile, sid in self.labels():
             try:
                 loaded = session_import.load(self.db, [sid], label=label)
-            except session_import.SessionImportError:
+            except session_import.SessionGoneError:
                 if not (out / f"{label}.events.jsonl").is_file():
                     raise
                 gone += 1
@@ -163,8 +184,11 @@ class Counter:
             answers = step_exam.read_jsonl(self.answers) if self.answers.exists() else []
             apart_from = step_exam.read_jsonl(self.began) if self.began.exists() else None
             state = review_exam.advance(
-                self.group, sessions, answers, set_max=100, as_of=time.time(), names="stable"
-            )
+                self.group, sessions, answers, set_max=100, as_of=time.time(), names="stable",
+                body_max=BODY_MAX,
+            )  # fmt: skip
+            long = [night["left_out"] for night in state["nights"] if night.get("left_out")]
+            self.cut = (len(long), sum(long))
             out = self.c / "review"
             # A closed night whose text is no longer what the last run saw: its session went on
             # without a new night starting, or its stored text was rewritten. On a live agent
@@ -238,7 +262,7 @@ class Counter:
             state["tokens"] += rec["inp"] + rec["cread"] + rec["cwrite"]
             if got is not None:
                 return "ok", got
-        return f"call failed twice for {case} (asked again next night)", None
+        return f"call failed twice for {case}: {why(rec)} (asked again next night)", None
 
     # -- the night ---------------------------------------------------------------------------
 
@@ -267,6 +291,11 @@ class Counter:
             return
         try:
             gone = self.import_all()
+        except session_import.SessionImportError as ex:
+            # these messages name a file and what is wrong with it, never anything a session holds
+            said = " ".join(str(ex).replace(str(Path.home()), "~").split())[:300]
+            self.log(f"import failed ({said}); tried again on the next run")
+            return
         except Exception as ex:
             self.log(f"import failed ({type(ex).__name__})")
             return
@@ -328,6 +357,12 @@ class Counter:
             )
             for line in lines:
                 f.write("  " + line + "\n")
+            if self.cut[0]:
+                f.write(
+                    f"  {self.cut[0]} nights are longer than {BODY_MAX:,} characters and are read as their "
+                    f"beginning and their end; {self.cut[1]:,} events in the middle of them are not read, "
+                    "so a correction there is not counted.\n"
+                )
             if changed:
                 f.write(
                     f"  {changed} nights were not the text the last run saw (their sessions went on, or "
@@ -349,6 +384,24 @@ def plain(text: str) -> str:
     for manual, nightly in PLAIN:
         text = text.replace(manual, nightly)
     return text
+
+
+BY_HAND = "try `claude -p hello` by hand"
+
+
+def why(rec: dict) -> str:
+    """Why a call gave no answer, from its usage line: fixed words and numbers only."""
+    if rec.get("exc") == "FileNotFoundError":
+        return "the `claude` command was not found; give its full path with --claude"
+    if rec.get("exc") == "TimeoutExpired":
+        return "no answer within 30 minutes"
+    if rec.get("exc"):
+        return f"`claude` exit {rec.get('rc')} with no readable answer ({rec['exc']}); {BY_HAND}"
+    if rec.get("err"):
+        return f"`claude` reported an error (signed out, or a limit reached?); {BY_HAND}"
+    if rec.get("stop") not in (None, "end_turn"):
+        return f"the answer stopped early ({str(rec['stop'])[:40]})"
+    return "the answer was empty"
 
 
 def stamp() -> str:

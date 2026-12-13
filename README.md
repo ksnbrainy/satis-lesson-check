@@ -111,9 +111,12 @@ the review (`review/`: nights, corrections, lessons). Beside them: its token use
 only) and `counts.log`, which holds counts and status lines only. Files are made readable by you only.
 
 **Caps, fixed in the code.** 6 calls and 540,000 prompt characters a night (the first night: 16 calls
-and 900,000); at most 1,000,000 input tokens in any 7 days, after which it stops itself; one stretch
-over 400,000 characters stops it too. A failed call is sent once more; then the night ends and the
-stretch is asked again the next night. The first night's larger caps hold until a night gets an answer,
+and 900,000); at most 1,000,000 input tokens in any 7 days, after which it stops itself. A stretch
+longer than 300,000 characters in short form (several hundred steps with no four-hour pause) is read as
+its beginning and its end, half each; the log says how many events in the middle were not read, and a
+correction there is not counted. A failed call is sent once more; then the night ends and the
+stretch is asked again the next night; the log line says why the call failed (`claude` not found, an
+error it reported, no answer in 30 minutes). The first night's larger caps hold until a night gets an answer,
 so a first run whose calls all fail (no `claude` found, say) does not use them up.
 
 **When it fails** it fails quiet: one line in `counts.log`, exit 0, nothing else touched. To stop it,
@@ -124,12 +127,17 @@ file to let it run again.
 If more lands in it later without starting a new stretch (the agent finishing something by itself, say),
 or the agent rewrites its stored text, the stretch is no longer what was reviewed. The counter then asks
 that stretch again on the next run, and any later stretch whose lessons differ because of it, within the
-same nightly caps; the log says how many. The earlier answer stays in the answers file, unused. (The
+same nightly caps; the log says how many. The earlier answer stays in the answers file, unused. Until it is answered again, the lessons that stretch and the stretches after it gave are left out of the lessons file and of the counts (so a check that reads the file asks about fewer lessons for a night or two). (The
 first published version stopped for good here; this one lifts such a stop by itself.)
 
 **A session you delete.** A session the counter has already read keeps its last copy in `--dir/import`,
 so its stretches and lessons stay counted; the log says how many sessions are gone from the database.
-To drop them from the counts too, delete their files there.
+To drop them from the counts too, delete their files there. New sessions are still found when every
+session it knew is gone (it keeps the latest start it has seen in `--dir/latest-start`).
+
+**A database it cannot read** (busy for more than a few seconds, or changed by an update of the agent)
+**or a `--dir` inside a git repository** (a home folder kept in git, say): nothing is counted that
+night, the log line says which file and what is wrong with it, and the next run tries again.
 
 **Using its lessons in the check.** Set the check's `lessons_file` to
 `<dir>/review/<group>.review.lessons.jsonl`. Each lesson carries the `tool` of the step

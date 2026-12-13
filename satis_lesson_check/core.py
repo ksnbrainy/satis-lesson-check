@@ -187,7 +187,7 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
 
 def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int) -> list[dict[str, Any]]:
     """The set from a lesson file (`satis-lessons/1`; `rows[0]` is its header): kept lessons in this
-    agent's scope, the most recently said first, as `satis_lessons.store.select` orders them.
+    agent's scope, the most recently said first, in the order the lesson-file tools use.
 
     Read leniently, since this runs before a tool call and must not stop the agent: a line that is not
     a lesson is passed over, and a `state` that is not exactly `kept` counts as not kept. A lesson

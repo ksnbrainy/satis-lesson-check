@@ -111,15 +111,53 @@ def _line(event: Mapping[str, Any]) -> str:
     return f"[{int(event['i'])}] {who}: {text}"
 
 
-def short_form(events: Sequence[Mapping[str, Any]], night: Mapping[str, Any]) -> str:
-    """The night as the review reads it, with the last events before it for a correction of those."""
+def short_form(
+    events: Sequence[Mapping[str, Any]], night: Mapping[str, Any], *, max_chars: int | None = None
+) -> str:
+    """The night as the review reads it, with the last events before it for a correction of those.
+
+    `max_chars`: a night whose lines hold more is shown as its beginning and its end, half each, with
+    one line between them that says how many events are left out (`cut_events` counts them).
+    """
     before = [e for e in events[1:] if night["first"] - LEAD_IN <= int(e["i"]) < night["first"]]
     during = [e for e in events[1:] if night["first"] <= int(e["i"]) <= night["last"]]
     parts = []
     if before:
         parts.append("== The end of the stretch before (for reference) ==\n" + "\n".join(map(_line, before)))
-    parts.append("== The session ==\n" + "\n".join(map(_line, during)))
+    lines = list(map(_line, during))
+    head, tail = _ends(lines, max_chars)
+    if head + tail < len(lines):
+        left = len(lines) - head - tail
+        lines = [
+            *lines[:head],
+            f"({left:,} events here are left out: this stretch is too long to be read whole)",
+            *lines[len(lines) - tail :],
+        ]
+    parts.append("== The session ==\n" + "\n".join(lines))
     return "\n\n".join(parts)
+
+
+def _ends(lines: Sequence[str], max_chars: int | None) -> tuple[int, int]:
+    """How many lines from the front and from the back fit in half of `max_chars` each."""
+    if max_chars is None or sum(map(len, lines)) + len(lines) <= max_chars:
+        return len(lines), 0
+    half = max_chars // 2
+    head = size = 0
+    while head < len(lines) and size + len(lines[head]) + 1 <= half:
+        size += len(lines[head]) + 1
+        head += 1
+    tail = size = 0
+    while tail < len(lines) - head and size + len(lines[-1 - tail]) + 1 <= half:
+        size += len(lines[-1 - tail]) + 1
+        tail += 1
+    return head, tail
+
+
+def cut_events(events: Sequence[Mapping[str, Any]], night: Mapping[str, Any], max_chars: int | None) -> int:
+    """How many of the night's events `short_form` leaves out at this `max_chars`."""
+    lines = [_line(e) for e in events[1:] if night["first"] <= int(e["i"]) <= night["last"]]
+    head, tail = _ends(lines, max_chars)
+    return len(lines) - head - tail
 
 
 def _prompt(kept: Sequence[Mapping[str, Any]], body: str) -> str:
@@ -160,8 +198,12 @@ def advance(
     set_max: int = SET_MAX,
     as_of: float | None = None,
     names: str = "number",
+    body_max: int | None = None,
 ) -> dict[str, Any]:
     """Apply the answers in night order; return the state and the next ask, if one is owed.
+
+    `body_max`: a night longer than this many characters is asked as its beginning and its end
+    (`short_form`); the night then carries `left_out`, the number of its events not shown.
 
     `names`: `number` (`<group>-n<night>`) or `stable` (`<group>-<session>-<first>-<8 hex of the
     ask>`; a night not reached yet has no ask, so its name ends at `<first>`).
@@ -191,7 +233,9 @@ def advance(
     waiting = 0
     for night in plan:
         events = sessions[night["session"]]
-        body = short_form(events, night)
+        body = short_form(events, night, max_chars=body_max)
+        if body_max is not None and (left := cut_events(events, night, body_max)):
+            night["left_out"] = left
         prompt = _prompt([lessons[k - 1] for k in kept], body)
         place = f"{group}-{night['session']}-{night['first']}"
         is_open = as_of is not None and (night["end"] is None or as_of - night["end"] < gap)

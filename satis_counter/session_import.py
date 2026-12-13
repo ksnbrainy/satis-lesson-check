@@ -37,6 +37,10 @@ class SessionImportError(ValueError):
     """A database, calls file or output folder that cannot be used; the message says which."""
 
 
+class SessionGoneError(SessionImportError):
+    """The database is readable and holds no session with the id asked for."""
+
+
 def _open(path: Path) -> sqlite3.Connection:
     if not Path(path).is_file():
         raise SessionImportError(f"{path}: no such database file")
@@ -113,7 +117,7 @@ def load(db_path: Path, session_ids: Sequence[str], *, label: str) -> dict[str, 
         for position, session_id in enumerate(session_ids):
             session = db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if session is None:
-                raise SessionImportError(f"{db_path}: no session with the id given at place {position + 1}")
+                raise SessionGoneError(f"{db_path}: no session with the id given at place {position + 1}")
             if position == 0:
                 prompt = db.execute(
                     "SELECT prompt FROM system_prompts WHERE hash = ?", (session["system_prompt_hash"],)
