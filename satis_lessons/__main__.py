@@ -1,7 +1,7 @@
 """The lesson file from the command line.
 
     python -m satis_lessons check FILE
-    python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group A]
+    python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
     python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
 
 `check` prints every problem by line (never the lesson's text) and exits 1 when the file is not
@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("file")
     bring = commands.add_parser("from-counter")
     bring.add_argument("--dir", required=True)
-    bring.add_argument("--group", default="A")
+    bring.add_argument("--group", default="agent")  # the counter's own default
     bring.add_argument("--agent", required=True)
     bring.add_argument("--out", required=True)
     block = commands.add_parser("block")

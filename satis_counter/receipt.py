@@ -1,12 +1,12 @@
 """The weekly receipt: one plain page from the files the counter and the check already wrote.
 
     python -m satis_counter.receipt --dir ~/agent-counter [--check-log FILE] [--prices FILE]
-        [--until 2026-12-14]
+        [--until 2026-12-14] [--lessons-file FILE [--agent hermes]]
 
-It reads only: the counter's folder (`--dir`) and, if given, the check's log. It calls no model and
-writes nothing; the page goes to standard output. The page holds counts and dates only, so it can be
-shared as it is. `--with-text` adds the words of the lessons that came back: those are your chats'
-content, so that page is for you.
+It reads only: the counter's folder (`--dir`) and, if given, the check's log and your lesson file.
+It calls no model and writes nothing; the page goes to standard output. The page holds counts and
+dates only, so it can be shared as it is. `--with-text` adds the words of the lessons that came
+back: those are your chats' content, so that page is for you.
 
 The week is the `--days` (default 7) whole days before `--until` (default: today, local time); the
 same number of days before that is shown beside it. A correction belongs to the day its stretch of
@@ -17,6 +17,10 @@ What the agent itself cost is on the page when `python -m satis_counter.cost` ha
 money (`{"usd_per_million_tokens": {"<model>": {"input": "4", "cache_write": "5", "cache_read":
 "0.20", "output": "20"}}, "as_of": "2026-12-12", "source": "the provider's price page"}`; `*` as a
 model name prices every model not named); without it the page shows tokens.
+
+`--lessons-file FILE` is the lesson file you own (the counter's `--lessons-file`): the page then
+names a lesson that came back by its number in your file and says whether you still keep it, so the
+page and the file agree. `--agent` is the label the counter writes under (default `hermes`).
 """
 
 from __future__ import annotations
@@ -321,6 +325,73 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
     }
 
 
+def _lesson_file(
+    folder: Path, group: str, path: Path | None, agent: str, review: dict[str, Any], days: tuple[str, str]
+) -> dict[str, Any] | None:
+    """The person's own lesson file beside the review's counts: numbers, and `texts` for --with-text.
+
+    A counter's lesson is found in the file by where it was first said (the file's `from_key`), not
+    by the counter's number. `again` splits the period's repeats by what the file says of the
+    lesson now: kept, retired, replaced, deleted (seen once, the line is gone), or not yet (the
+    counter has not brought it in). A file that cannot be read is `{"read": False, "why": ...}`.
+    """
+    if path is None:
+        return None
+    try:
+        from satis_lessons import store as lessons
+    except ImportError:
+        return {"read": False, "why": "the `satis_lessons` folder is not beside `satis_counter`"}
+    try:
+        held = lessons.read(path)
+    except lessons.LessonsError as error:
+        said = " ".join(str(error).replace(str(Path.home()), "~").split())[:300]
+        return {"read": False, "why": said}
+    mine = {row["from_key"]: row for row in held.lessons if row.get("from") == agent and "from_key" in row}
+    seen = set(held.header.get("seen", {}).get(agent, []))
+
+    def state(row: dict[str, Any] | None) -> str:
+        key = lessons.counter_key(row, group) if row is not None else None
+        if key is None:
+            return "not known"
+        if key in mine:
+            said = mine[key].get("state", "kept")
+            return said if isinstance(said, str) else "replaced"
+        return "deleted" if key in seen else "not yet"
+
+    rows = {row.get("id"): row for row in _rows(folder / "review" / f"{group}.review.lessons.jsonl")}
+    again = dict.fromkeys(("kept", "retired", "replaced", "deleted", "not yet", "not known"), 0)
+    came_back, texts = [], {}
+    for number, times in review["came_back"]:
+        row = rows.get(number)
+        what = state(row)
+        again[what] += times
+        own = mine.get(lessons.counter_key(row, group)) if row is not None else None
+        came_back.append([number, own["id"] if own else None, what, times])
+        if own:
+            texts[number] = str(own.get("text", ""))
+    states = [row.get("state", "kept") for row in held.lessons]
+    return {
+        "read": True,
+        "agent": agent,
+        "lessons": len(held.lessons),
+        "kept": sum(1 for s in states if s == "kept"),
+        "retired": sum(1 for s in states if s == "retired"),
+        "replaced": sum(1 for s in states if not isinstance(s, str)),
+        "by_hand": sum(1 for row in held.lessons if row.get("origin", "written") == "written"),
+        "for_agent": len(lessons.select(held, agent)),
+        "not_yet": sum(1 for row in rows.values() if state(row) == "not yet"),
+        "noted": sum(
+            entry.get("n", 1)
+            for row in held.lessons
+            for entry in row.get("said_again", [])
+            if entry.get("agent", row.get("from")) == agent and days[0] <= entry["on"] <= days[1]
+        ),
+        "again": again,
+        "came_back": came_back,
+        "texts": texts,
+    }
+
+
 def gather(
     folder: Path,
     *,
@@ -329,6 +400,8 @@ def gather(
     group: str | None = None,
     check_log: Path | None = None,
     prices: Path | None = None,
+    lessons_file: Path | None = None,
+    agent: str = "hermes",
 ) -> dict[str, Any]:
     """Everything the page says, as numbers: this week and the same number of days before it."""
     folder = Path(folder).expanduser()
@@ -357,6 +430,14 @@ def gather(
             "came_back": rise(review["again_older_per_stretch"], review_before["again_older_per_stretch"]),
         },
         "check": _check(check_log, start, end),
+        "lesson_file": _lesson_file(
+            folder,
+            group,
+            lessons_file,
+            agent,
+            review,
+            ((until - timedelta(days=days)).isoformat(), (until - timedelta(days=1)).isoformat()),
+        ),
         "usage": _usage(folder, start, end),
         "cost": _cost(folder, prices, until, days),
         "stopped": (folder / "STOPPED").exists(),
@@ -563,6 +644,68 @@ def _quality_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
     return lines
 
 
+#: A lesson that came back and has no line in the person's file: how the page names it.
+_GONE = {
+    "deleted": "a lesson you deleted from your file",
+    "not yet": "a lesson not yet in your file (the counter's next night brings it)",
+    "not known": "a lesson the counter cannot place in your file",
+}
+
+
+def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
+    own = found.get("lesson_file")
+    if own is None:
+        return []
+    if not own["read"]:
+        return ["", f"Your lesson file: not read ({own['why']}). The counts above are the review's own."]
+    again, total = own["again"], found["review"]["again"]
+    lines = [
+        "",
+        f"Your lesson file (the one you own and may edit; lessons learned on `{own['agent']}` are "
+        "matched to it)",
+        f"  lessons in it: {own['lessons']}; kept: {own['kept']}; retired: {own['retired']}; "
+        f"replaced by another: {own['replaced']}; typed in by hand: {own['by_hand']}",
+        f"  kept lessons this agent is given: {own['for_agent']}",
+    ]
+    if total:
+        rest = [
+            f"{again[state]} on {words}"
+            for state, words in (
+                ("retired", "lessons you retired"),
+                ("replaced", "lessons you replaced"),
+                ("deleted", "lessons you deleted"),
+                ("not yet", "lessons not yet in the file"),
+                ("not known", "lessons the counter cannot place"),
+            )
+            if again[state]
+        ]
+        lines.append(
+            f"  of the {total} corrections of a mistake already corrected before: {again['kept']} on "
+            "lessons you keep" + "".join(f"; {part}" for part in rest)
+        )
+        if again["retired"] or again["deleted"]:
+            lines += [
+                "  (The file says what a lesson is now, not when you dropped it: such a correction may",
+                "  have come before or after. The nightly review still holds a lesson you dropped and",
+                "  goes on counting it; your file is what the check reads.)",
+            ]
+        lines.append(
+            f"  repeats your file notes for these days: {own['noted']}"
+            + (
+                " (fewer than the review counted: the file counts a repeat once, when it is first "
+                "read, and keeps what you removed removed)"
+                if own["noted"] < total
+                else ""
+            )
+        )
+    if own["not_yet"]:
+        lines.append(
+            f"  lessons the review holds that are not yet in your file: {own['not_yet']} (the counter "
+            "brings them in on its next night, when it runs with --lessons-file)"
+        )
+    return lines
+
+
 def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
     now, was = found["review"], found["review_before"]
     lines = [
@@ -588,8 +731,13 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         f"{was['corrections']} in {was['reviewed']} stretches, {_per(was['corrections'], was['reviewed'])})",
         f"  of them, a mistake already corrected before: {_share(now['again'], now['corrections'])}   "
         f"(before: {_share(was['again'], was['corrections'])})",
-        f"  new lessons written from these days: {now['new_lessons']}; lessons kept in all, since the "
-        f"start: {now['lessons']}",
+        f"  new lessons written from these days: {now['new_lessons']}; "
+        + (
+            "lessons the nightly review holds in all"
+            if (found.get("lesson_file") or {}).get("read")
+            else "lessons kept in all"
+        )
+        + f", since the start: {now['lessons']}",
     ]
     few = [n for n in (now["corrections"], was["corrections"]) if n < ENOUGH]
     if few:
@@ -597,7 +745,17 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             f"  A period here has fewer than {ENOUGH} corrections ({min(few)}): the change between the "
             "two periods is a count, not a trend."
         )
-    if now["came_back"]:
+    own = found.get("lesson_file")
+    if own and own["read"] and now["came_back"]:
+        lines.append(
+            "  lessons that came back in these days (its number in your lesson file, what the file "
+            "says of it now: how often):"
+        )
+        for lesson, number, state, times in own["came_back"][:10]:
+            text = f"  {own['texts'].get(lesson) or now['texts'].get(lesson, '')}" if with_text else ""
+            name = f"lesson {number}, {state}" if number is not None else _GONE[state]
+            lines.append(f"    {name}: {times} time{'' if times == 1 else 's'}{text}")
+    elif now["came_back"]:
         lines.append("  lessons that came back in these days (its number in the lessons file: how often):")
         for lesson, times in now["came_back"][:10]:
             text = f"  {now['texts'].get(lesson, '')}" if with_text else ""
@@ -610,6 +768,7 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             f"  The add-on first ran on {first}: stretches before that day were read then, from the "
             "agent's stored chats."
         )
+    lines += _lesson_file_lines(found)
     lines.append("")
     check = found["check"]
     if check is None:
@@ -685,6 +844,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--until", help="the day after the last day counted, YYYY-MM-DD (default: today)")
     p.add_argument("--days", type=int, default=7, help="days in the period (default 7)")
     p.add_argument("--group", help="the agent's name, if the folder holds several")
+    p.add_argument("--lessons-file", help="the lesson file you own (the counter's --lessons-file)")
+    p.add_argument("--agent", default="hermes", help="the label the counter writes under (default hermes)")
     p.add_argument("--with-text", action="store_true", help="add the words of the lessons that came back")
     p.add_argument("--json", action="store_true", help="the numbers as JSON (never lesson text)")
     return p
@@ -701,6 +862,8 @@ def main(argv: list[str] | None = None) -> int:
             group=args.group,
             check_log=Path(args.check_log).expanduser() if args.check_log else None,
             prices=Path(args.prices) if args.prices else None,
+            lessons_file=Path(args.lessons_file).expanduser() if args.lessons_file else None,
+            agent=args.agent,
         )
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)
@@ -708,6 +871,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         for period in ("review", "review_before"):
             found[period] = {key: value for key, value in found[period].items() if key != "texts"}
+        if found["lesson_file"]:
+            found["lesson_file"].pop("texts", None)
         for period in ("now", "before"):
             if found["cost"]:
                 del found["cost"][period]["jobs"]

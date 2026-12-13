@@ -175,6 +175,9 @@ that another tool can read and write the file without ours).
   what such agents allow.
 - `python -m satis_lessons check FILE` after a hand edit says by line what a reader would pass over
   (it never prints a lesson's text).
+- Both commands run with this folder on `PYTHONPATH`, like the counter:
+  `PYTHONPATH=/full/path/to/satis-lesson-check python3 -m satis_lessons check FILE` (any Python 3.9
+  or later).
 
 The file holds your words, so it is refused inside a git repository and is readable by you only. If
 it cannot be read, or you saved an edit at the very moment the counter wrote, nothing is written, the
@@ -196,6 +199,14 @@ how many of those were a mistake you had already corrected, the lessons that cam
 what the check saw, asked and flagged, what the add-on itself used, and (once counted, see below) what
 the agent itself cost. `--until YYYY-MM-DD` and
 `--days N` choose another period; `--json` gives the numbers; `--check-log` can be left out.
+
+With `--lessons-file FILE` (the file from "Your lessons as a file you own"; `--agent` as you gave it
+to the counter, default `hermes`) the page and your file agree: a lesson that came back is named by
+its number in your file and by what the file says of it now (kept, retired, replaced, or deleted),
+with your wording under `--with-text`, and a short part says how many lessons the file holds, how
+many this agent is given, and how the period's repeats fall on lessons you keep and lessons you
+dropped. The file is only read. If it cannot be read, the page says so in one line and prints the
+review's own numbers.
 
 The page holds counts and dates only, so you can share it as it is. `--with-text` adds the words of
 the lessons that came back: that is content from your chats, so that page is for you. Two limits it

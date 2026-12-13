@@ -173,15 +173,23 @@ def _int(value: Any, default: int = -1) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
-def _jsonl(path: Path) -> list[dict[str, Any]]:
-    rows = []
+def _jsonl(path: Path, first_must_read: bool = False) -> list[dict[str, Any]]:
+    """The file's JSON objects, one a line. With `first_must_read`, a first line that is not one
+    gives `[]`: it may be a lesson file's damaged header, and without the header the file would
+    be read as a counter's, where a retired lesson is a lesson like the others."""
+    rows: list[dict[str, Any]] = []
+    first = True
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
+        value = None
         with contextlib.suppress(ValueError):
             value = json.loads(line)
-            if isinstance(value, dict):
-                rows.append(value)
+        if isinstance(value, dict):
+            rows.append(value)
+        elif first and first_must_read:
+            return []
+        first = False
     return rows
 
 
@@ -238,7 +246,7 @@ def read_lessons(
         return []
     path = Path(path)
     try:
-        rows = _jsonl(path)
+        rows = _jsonl(path, first_must_read=True)
     except (OSError, UnicodeDecodeError):
         return []
     said: dict[int, tuple[int, int]] = {}

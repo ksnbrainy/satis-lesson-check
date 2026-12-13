@@ -15,7 +15,9 @@ Python).
 - Plain text, UTF-8, one JSON object a line. Empty lines are ignored.
 - **Line 1 is the header** and names the format: `{"format": "satis-lessons/1"}`.
 - **Every further line is one lesson.** Only `id` and `text` are required, so a lesson can be
-  typed by hand: `{"id": 12, "text": "Answer in one line unless I ask for more."}`
+  typed by hand: `{"id": 12, "text": "Answer in one line unless I ask for more."}`. For a new
+  lesson take the header's `next_id` (or a number above every `id` the file has ever held) and
+  raise `next_id` past it: the checker cannot see that a number once belonged to a deleted lesson.
 - The file is the person's. It lives in a private folder outside any repository, mode 600.
 
 ### Header
@@ -50,6 +52,9 @@ path, a host or an account.
 Why a `step` lesson stays with its agent by default: it names one harness's tool, and another
 agent's tools have other names. A `reply` lesson is about the person and should hold anywhere.
 That default is our guess, not a measured result; `scope` overrides it per lesson.
+
+A **working stretch** (or stretch), where this page speaks of a counter: one run of chats with the
+agent with no pause over four hours. The nightly counter reviews the chats one stretch at a time.
 
 ## Rules for any tool that touches the file
 
@@ -105,7 +110,7 @@ block is the weakest way to deliver a lesson, and the only one some agents allow
 
 ```
 python -m satis_lessons check FILE
-python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group A]
+python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
 python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
 ```
 
@@ -137,8 +142,9 @@ python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [
     lesson corrected, in the counter's `import/` folder, and a line says how many. (Found on our
     own counter: 40 reply and 0 step where 5 corrected a tool call.) A lesson already in the
     file keeps its kind: change it by hand, or start a new file.
-  - `--group` (default `A`) names which of the counter's groups to read; each group's lessons are
-    kept apart under the same agent label.
+  - `--group` (default `agent`, the counter's own default; give the same name you gave the
+    counter) names which of the counter's groups to read; each group's lessons are kept apart
+    under the same agent label.
   - A file written by the first draft (a header with `imported` and no `seen`) is refused with a
     line saying so; no such file exists outside our tests.
 - `block` prints the block, or writes it with `--out` (outside any repository).
