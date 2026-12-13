@@ -1,0 +1,162 @@
+"""Satis lesson check: a Hermes Agent plugin. Off by default; see README.md beside this file.
+
+Before a tool call runs, the check asks a model once whether the planned step goes against one of the
+person's standing lessons; if the answer names another step, `block` mode stops the call with a
+message the model sees. The decision is in `core.py` (standard library only). This file is the glue:
+every harness name it uses is looked up inside a function and guarded, so the package imports
+without the harness, and every assumption about the harness sits in one adapter below.
+"""
+
+import contextlib
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+NAME = "satis_lesson_check"
+SETTINGS = (
+    "mode",
+    "lessons_file",
+    "gate",
+    "history_chars",
+    "model",
+    "task",
+    "timeout_seconds",
+    "max_checks_per_turn",
+    "log_file",
+    "state_db",
+)
+#: Environment variable names read when the plugin's config has no value for a setting.
+ENV = {key: "SATIS_LESSON_CHECK_" + key.upper() for key in SETTINGS}
+#: Settings the harness will not read from the plugin's config: `ctx.get_config` refuses the reserved
+#: roots `model`, `plugins`, `security` and `settings` with a logged `ValueError` (read in the harness
+#: source). These come from the environment variable only.
+ENV_ONLY = frozenset({"model"})
+
+
+def _core() -> Any:
+    """`core.py` beside this file, whether the harness loaded this folder as a package or not."""
+    with contextlib.suppress(ImportError):
+        from . import core
+
+        return core
+    name = NAME + "_core"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("core.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("core.py cannot be loaded")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _read_settings(ctx: Any) -> dict[str, Any]:
+    """ADAPTER: `ctx.get_config(key, default)`, which reads `plugins.entries.<id>.settings.<key>`
+    (checked in the harness source, 2026-12-12), then the environment variable named in `ENV`.
+    Keys in `ENV_ONLY` are never asked of the config."""
+    found: dict[str, Any] = {}
+    get = getattr(ctx, "get_config", None)
+    for key in SETTINGS:
+        value = None
+        if callable(get) and key not in ENV_ONLY:
+            try:
+                value = get(key, None)
+            except Exception:  # an older harness without plugin settings
+                value = None
+        if value is None or value == "":
+            value = os.environ.get(ENV[key])
+        if value is not None and value != "":
+            found[key] = value
+    return found
+
+
+def _hermes_home() -> Path | None:
+    """ADAPTER: `hermes_constants.get_hermes_home()` (the public plugin guide), else `HERMES_HOME`."""
+    try:
+        from hermes_constants import get_hermes_home  # type: ignore[import-not-found]
+
+        return Path(get_hermes_home())
+    except Exception:
+        home = os.environ.get("HERMES_HOME")
+        return Path(home) if home else None
+
+
+def _default_paths() -> tuple[Path | None, Path | None]:
+    """ADAPTER: the session database is `<home>/state.db` (public session-storage page); the log
+    goes under `<home>/plugin-data/<plugin>/`, where the plugin guide puts a plugin's runtime state."""
+    home = _hermes_home()
+    if home is None:
+        return None, None
+    return home / "state.db", home / "plugin-data" / NAME / "checks.jsonl"
+
+
+def _register_task(ctx: Any, task: str) -> bool:
+    """ADAPTER: `ctx.register_auxiliary_task(key, *, display_name, description, defaults=None,
+    inherit_from=None)` (checked in the harness source, 2026-12-12); `False` without it."""
+    register = getattr(ctx, "register_auxiliary_task", None)
+    if not callable(register):
+        return False
+    try:
+        register(task, display_name="Satis lesson check", description="A second look at a planned tool call.")
+    except Exception:
+        return False
+    return True
+
+
+def _text_of(result: Any) -> Any:
+    if isinstance(result, str) or result is None:
+        return result
+    text = getattr(result, "text", None)
+    if isinstance(text, str):
+        return text
+    with contextlib.suppress(AttributeError, IndexError, KeyError, TypeError):
+        return result.choices[0].message.content
+    with contextlib.suppress(AttributeError, IndexError, KeyError, TypeError):
+        return result["choices"][0]["message"]["content"]
+    return None
+
+
+def _asker(ctx: Any, settings: Any, task_registered: bool) -> Any:
+    """ADAPTER: one model call. `ctx.llm.complete(messages, *, provider, model, temperature, max_tokens,
+    timeout, agent_id, profile, purpose, task)` returning `PluginLlmCompleteResult` with `.text`
+    (checked in the harness source, 2026-12-12). `task=` must be the key this plugin registered;
+    `model=` is refused unless the operator grants the `llm.model_override` capability (legacy path:
+    `plugins.entries.<id>.llm.allow_model_override`); the refusal is then a `model_error`, and the
+    call runs. Without `ctx.llm`, the older
+    `agent.auxiliary_client.call_llm(task=..., messages=..., model=...)` of older harness versions."""
+
+    def ask(prompt: str, timeout: float) -> Any:
+        messages = [{"role": "user", "content": prompt}]
+        llm = getattr(ctx, "llm", None)
+        if llm is not None and callable(getattr(llm, "complete", None)):
+            kwargs: dict[str, Any] = {"messages": messages, "timeout": timeout, "purpose": NAME}
+            if task_registered:
+                kwargs["task"] = settings.task
+            if settings.model:
+                kwargs["model"] = settings.model
+            return _text_of(llm.complete(**kwargs))
+        from agent.auxiliary_client import call_llm  # type: ignore[import-not-found]
+
+        kwargs = {"task": settings.task, "messages": messages, "timeout": timeout}
+        if settings.model:
+            kwargs["model"] = settings.model
+        return _text_of(call_llm(**kwargs))
+
+    return ask
+
+
+def register(ctx: Any) -> None:
+    """The harness's entry point: read the settings and, unless the mode is `off`, add the hook."""
+    core = _core()
+    settings = core.settings_from(_read_settings(ctx))
+    if settings.mode == "off":
+        return
+    db_path, log_file = _default_paths()
+    task_registered = _register_task(ctx, settings.task)
+    checker = core.Checker(
+        settings, _asker(ctx, settings, task_registered), db_path=db_path, log_file=log_file
+    )
+    ctx.register_hook("pre_tool_call", checker)

@@ -1,0 +1,188 @@
+# Satis lesson check for Hermes Agent
+
+**Mistakes your agent doesn't repeat.** When you correct your agent, the correction should still count
+next week, in a new chat, after the history was compacted. This plugin takes a second look before each
+tool call: it puts your standing lessons beside the planned step and asks a model whether the step goes
+against one of them. If it does, the plugin can stop the call and tell the agent why; the agent then
+decides again.
+
+Status: **an early release for testers.** It is off until you turn it on, and we ask you to start in
+`observe` mode, which only logs what it would have done.
+
+## What it is based on (and what it is not)
+
+On stored sessions of our own agent, we found 16 moments where the agent, shown the history as it was,
+took a step the person had already corrected it on. With the lessons beside it and the last 4,000
+characters of the session (this add-on's default), the check turned the step in 10 of the 16 with Claude
+Opus 5.5 and in 8 with Claude Sonnet 5.5. On 9 ordinary steps, where no lesson applied, it turned none.
+
+That is one agent, one person, and small numbers, measured offline on recorded sessions. It is not a
+study of other people's agents, and it is why we are looking for testers.
+
+## What it needs
+
+- Hermes Agent with plugin support (`pre_tool_call` hooks, `ctx.llm`). Checked against the harness
+  source as read on 2026-12-12.
+- Python 3.10 or later (the harness's own). Standard library only; nothing to install.
+- A lessons file: one JSON object a line, each with a `text` (the lesson, in a sentence) and optionally
+  a `tool` (a tool name or a list of names the lesson is about). For example:
+
+  ```json
+  {"text": "Ask before deleting any file outside the project folder."}
+  {"text": "Run the tests before saying a change works.", "tool": ["terminal"]}
+  ```
+
+  Give each lesson a `tool` where you can: the default gate checks only calls of the tools your lessons
+  name. The last 12 lessons are used. You can write this file yourself, or let the nightly counter (below)
+  write one from your corrections.
+
+## Install
+
+1. Copy the folder `satis_lesson_check/` into your profile's plugins folder:
+   `<hermes home>/plugins/satis_lesson_check/` (the default home is `~/.hermes`; a named profile's is
+   `~/.hermes/profiles/<name>/`).
+2. Turn it on, in observe mode, in that profile's `config.yaml`:
+
+   ```yaml
+   plugins:
+     enabled:
+       - satis_lesson_check
+     entries:
+       satis_lesson_check:
+         settings:
+           mode: observe
+           lessons_file: /path/to/lessons.jsonl
+   ```
+
+3. Restart the agent. Settings are read once, when the plugin loads.
+4. Use the agent as usual for a few days, then read the log (below). Switch `mode` to `block` only if
+   what it would have stopped looks right to you.
+
+To stop it: `mode: off`, or remove it from `plugins.enabled`.
+
+## The nightly counter
+
+The second half of the add-on, in `satis_counter/`: once a night, it reads the day's sessions of your
+agent and counts. It finds the places where you corrected the agent, writes each as a one-sentence
+lesson, and notes when you had to say a kept lesson again. That last count is the receipt: if the
+check works, it goes down. It is counting only: it writes nothing to your agent's memory, prompt,
+settings or sessions.
+
+It needs Python 3.12 or later (standard library only) and the `claude` command (Claude Code), signed
+in. Cron runs with almost no `PATH`, so give both by their full paths: `which python3.12` and
+`which claude` print them. (On macOS, `/usr/bin/python3` is 3.9: the counter then writes one line,
+"not run: Python 3.9 ...", to `counts.log` and does nothing.) Run it once by hand, then schedule it:
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter \
+  --dir /full/path/to/agent-counter --claude /full/path/to/claude
+```
+
+```
+# crontab -e: every night at 03:30 (one line)
+30 3 * * * PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter --dir /full/path/to/agent-counter --claude /full/path/to/claude
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `--dir` | (required) | the counter's own folder, readable by you only; keep it outside any git repository (it holds your sessions' text) |
+| `--state-db` | `~/.hermes/state.db` | your agent's session database, opened read-only (a named profile's is under `~/.hermes/profiles/<name>/`) |
+| `--model` | `claude-opus-5-5` | the model that reads the sessions |
+| `--claude` | `claude` | the `claude` command; under cron, its full path |
+| `--group` | `agent` | a name for this agent, used in file names |
+| `--first-sessions` | 10 | on the first run, how many of your latest sessions it starts from; later runs take only sessions started after those |
+
+Sessions started by cron jobs, one-shot runs, delegated sub-agents and kanban tasks are left out: it
+counts only sessions with a person in them.
+
+**What it sends where.** One `claude -p` call for each stretch of a session (a "night": a new one
+starts after a 4-hour pause), with no tools and no session kept. The call holds that stretch in short
+form (long messages and tool results are cut) and the lessons kept so far. The calls run on your own
+Claude Code sign-in: they count against your Claude plan, or are billed to your account, like any
+`claude -p` call you make; the model is Claude Opus 5.5 unless you pass `--model`. Nothing else is sent,
+and nothing goes to us. **It writes** only under `--dir`, and **what it writes there holds your
+sessions' text**: the imported sessions (`import/`), the model's answers (`<group>.answers.jsonl`) and
+the review (`review/`: nights, corrections, lessons). Beside them: its token use (`usage.jsonl`, numbers
+only) and `counts.log`, which holds counts and status lines only. Files are made readable by you only.
+
+**Caps, fixed in the code.** 6 calls and 540,000 prompt characters a night (the first night: 16 calls
+and 900,000); at most 1,000,000 input tokens in any 7 days, after which it stops itself; one stretch
+over 400,000 characters stops it too. A failed call is sent once more; then the night ends and the
+stretch is asked again the next night. The first night's larger caps hold until a night gets an answer,
+so a first run whose calls all fail (no `claude` found, say) does not use them up.
+
+**When it fails** it fails quiet: one line in `counts.log`, exit 0, nothing else touched. To stop it,
+create the file `STOPPED` in `--dir` (it also writes that file itself when a cap is hit or a reviewed
+stretch has changed under it); delete the file to let it run again.
+
+**Using its lessons in the check.** Set the check's `lessons_file` to
+`<dir>/review/<group>.review.lessons.jsonl`. These lessons name no `tool`, so with them the default gate
+checks every call (see Cost), or add a `tool` to the lessons in a file of your own.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `mode` | `off` | `off`: nothing runs. `observe`: check and log, never stop a call. `block`: stop a call the check turned, with a message the agent sees |
+| `lessons_file` | none | the lessons file; none means no check |
+| `gate` | `tool` | check only calls of tools a lesson names (a lesson without `tool` always lets the check run); `all`: check every call |
+| `history_chars` | 4000 | characters of the session's end the check reads (500 to 20000) |
+| `task` | `satis_lesson_check` | the auxiliary slot the check's model call uses |
+| `timeout_seconds` | 20 | a check slower than this, the database read included, lets the call run (kept under the harness's 30 s hook limit) |
+| `max_checks_per_turn` | 3 | after this many checks in a turn, the rest of the turn runs unchecked |
+| `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | where the log goes |
+| `state_db` | `<hermes home>/state.db` | the session database, opened read-only |
+
+Each can also come from an environment variable `SATIS_LESSON_CHECK_<SETTING>`. To give the check its
+own model, set it in the auxiliary slot:
+
+```yaml
+auxiliary:
+  satis_lesson_check:
+    provider: <provider id>
+    model: <model id>
+```
+
+(or `SATIS_LESSON_CHECK_MODEL`, which also needs your consent to a model override: the harness's
+`llm.model_override` capability for this plugin; older harnesses read
+`plugins.entries.satis_lesson_check.llm.allow_model_override`. Without it every check is a `model_error`
+and the call runs).
+
+## What it sends where
+
+- **One model call per checked tool call**, to the model your profile uses for the check (the auxiliary
+  slot above, else your agent's own model), through the harness's own model access. The call holds the
+  last 4,000 characters of the session (`history_chars`), your lessons, the planned step, and the
+  tools seen in the session: each tool's name with the argument names and value types it was called
+  with (not the values).
+  Nothing else is sent, and nothing is sent anywhere else: there is no Satis server.
+- **It reads** your session database, read-only, and the lessons file.
+- **It writes** one log file, and nothing else: never your memory, prompt, settings or sessions. The log
+  holds counts and labels only (time, a short hash of the session id, the tool name, the mode, a reason
+  code, the number of lessons, the prompt's length, the seconds taken). Never a lesson, an argument or a
+  message.
+
+## Cost
+
+Each checked call adds one model call with the default 4,000-character history. With the default tool
+gate, the check ran on about 23.5 of every 100 steps of our agent's ordinary work. That rate assumes
+every lesson names its tool; lessons without one are checked on every call, which costs about four
+times as much.
+
+With the default tool gate, at list prices read on 2026-12-12 (no caching), that came to about $0.60
+per 100 agent steps with Claude Opus 5.5 as the check's model, and about $0.30 with Claude Sonnet 5.5.
+
+At most 3 checks a turn by default. Your cost depends on your model, your prices and how many of your
+calls your lessons are about.
+
+## When it fails
+
+It fails open: on any error, a timeout, an unreadable answer, no database, no history or no lessons,
+the call runs and the log says why (`timeout`, `model_error`, `no_lessons`, and so on). A blocked call
+that the agent takes again unchanged in the same turn runs without a second check, so a block cannot
+loop.
+
+## Feedback
+
+We would like to hear what it stopped, what it should have stopped, and what it cost you. Counts from
+the log are enough; please do not send us your sessions or lessons.
