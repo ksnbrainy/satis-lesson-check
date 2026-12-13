@@ -1,0 +1,58 @@
+A SAMPLE ON MADE-UP DATA. No agent and no person is behind these numbers: they were invented
+to show the page, they are not a result, and the fall between the two weeks promises nothing.
+Printed by `python -m satis_counter.sample` with the receipt's own code.
+
+Weekly receipt: sample-agent, 2027-01-11 to 2027-01-17 (7 days)
+Counts and dates only.
+
+Words on this page. The agent: the AI agent this add-on is installed on, named `sample-agent` here.
+The person: whoever chats with it. A stretch: one run of chats with no pause over 4 hours.
+A correction: a place where the person told the agent it had done or said something wrong.
+A lesson: one sentence the nightly review keeps from a correction, in a file on the owner's
+machine. Came back: a later correction of a mistake a kept lesson already covers, at any
+time after that lesson was written. All of these are a model's reading of the chats, once
+a night; nobody checked them by hand.
+
+Corrections
+  stretches of work in these days: 7; reviewed so far: 7
+  times the person corrected the agent: 6 (0.9 a stretch)   (the 7 days before: 11 in 7 stretches, 1.6 a stretch)
+  of them, a mistake already corrected before: 1 of 6 (17%)   (before: 5 of 11 (45%))
+  new lessons written from these days: 5; lessons kept in all, since the start: 18
+  A period here has fewer than 30 corrections (6): the change between the two periods is a count, not a trend.
+  lessons that came back in these days (its number in the lessons file: how often):
+    lesson 4: 1 time
+
+The check before a tool call (watch-only)
+  tool calls seen: 237; a model was asked on 37 (15.6 in 100)
+  not asked: 200 no lesson names the tool, 0 no lessons yet, 0 other
+  flagged as a corrected mistake about to be made again: 2 (nothing was stopped)
+  asks that failed or could not be read: 0 (the tool call went ahead)
+
+What the add-on itself used (the model calls it made on these days, whichever days'
+stretches they reviewed: the first night reads the stored history in one go, and a stretch
+with nothing to review, or already reviewed, costs no call)
+  nightly review: 7 model calls (0 failed), 129,500 input tokens, 4,270 output tokens
+  check: 37 asks, 240,520 prompt characters (about 133,622 tokens at 1.8 characters a token)
+
+What the agent itself cost: not counted yet (run `python -m satis_counter.cost`).
+
+Did the work stay as good? An alarm, not a proof
+  what changed on the agent: not known (no cost record yet, see above)
+  corrections, a reviewed stretch: 0.9 (before: 1.6)
+    No alarm. It would ring if 12 or more of the two periods' 17 had fallen in these days (6 did).
+  mistakes that came back, of lessons older than both periods, a reviewed stretch: 0.1 (before: 0.7)
+    No alarm. It would ring if 6 or more of the two periods' 6 had fallen in these days (1 did).
+  How to read it: the alarm asks one thing, whether the person had to correct the agent more
+  often than before, by a rise that chance alone gives at most 1 time in 20. It sees only
+  what the person corrected in a chat: not scheduled jobs, not mistakes nobody noticed, and a
+  week of easier or shorter chats looks better. For mistakes that came back it counts only
+  lessons that existed before both periods (a newer lesson could not yet come back in the
+  earlier one), so with a young record it has little to count. There are two tests on the
+  page: read every week, it will ring by chance now and then, about once in 10 to 20 weeks
+  with nothing changed. Look for an alarm right after a change, or one that repeats.
+  No alarm is not proof the work stayed as good; an alarm after a change is a reason to look
+  at the change and, if in doubt, to undo it.
+
+Not on this page: proof that the work stayed as good (a lower cost or a shorter prompt is
+not proof of that, and neither is a silent alarm), and whether the check was right when it
+flagged a step. A flag is one model's opinion of one step.

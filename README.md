@@ -9,6 +9,58 @@ decides again.
 Status: **an early release for testers.** It is off until you turn it on, and we ask you to start in
 `observe` mode, which only logs what it would have done.
 
+## Try it in five minutes (watch-only)
+
+The smallest way in is the counter alone. It changes nothing on your agent and needs no plugin: it
+reads your agent's stored chats once a night, counts where you corrected the agent, and counts how
+often you had to say the same thing again. What the page looks like, before you install anything:
+[`sample-receipt.txt`](sample-receipt.txt) (made-up numbers, printed by the real code).
+
+You need: Hermes Agent with some chats in `~/.hermes/state.db`, Python 3.12 or later, and the `claude`
+command (Claude Code), signed in. The counter's model calls run on your own Claude sign-in (at most
+16 calls on the first night and 6 on each later one; the caps are in the code). Nothing is sent to us.
+
+```sh
+# 1. Get this folder (clone or download this repository), then, inside it:
+python3.12 -m satis_counter.sample
+
+# 2. The first night, by hand: it reads your 10 latest chats with a person in them
+python3.12 -m satis_counter --dir ~/agent-counter
+
+# 3. The page, whenever you like (no model call, nothing written)
+python3.12 -m satis_counter.receipt --dir ~/agent-counter
+```
+
+Command 1 prints the sample page from made-up data: no model, nothing read, nothing kept. Command 2
+takes a few minutes. When it ends, the last lines of `~/agent-counter/counts.log` say what the first
+night found, in counts only, like this:
+
+```
+=== 2027-01-11 21:40 night (first): night done; calls 5; prompt characters 181,300; input tokens 64,900 (week 64,900)
+  reviewed 5 of 5 nights.
+  7 corrections (...); ...; 6 lessons kept in all, 6 in the set now; 1 corrections say a kept lesson again (...).
+```
+
+("night done" means everything waiting was read. Any other ending names its reason, and the next run
+goes on from there. A "night" is one stretch of chats with no pause over four hours.) The lessons it
+wrote are in `~/agent-counter/review/agent.review.lessons.jsonl`, one line each. A line looks like this
+(a made-up one); `text` is the lesson, the rest says where in your chats it was found:
+
+```json
+{"group": "agent", "id": 3, "text": "Ask before deleting any file outside the project folder.", "night": 2, "session": "...", "at": 41, "step": 39, "tool": ["terminal"]}
+```
+
+Read the `text` of each. If they are not what you told your agent, that is the first thing we would
+like to hear.
+
+To let it run every night, add the cron line from "The nightly counter" below (cron needs full
+paths). After a week, command 3 prints your page. It holds counts and dates only, so you can share it
+as it is; that page is all we ask a tester for. `~/agent-counter` itself holds text from your chats:
+keep it to yourself, and delete the folder to remove everything the counter made.
+
+The check before a tool call (the plugin, in `observe` mode) is the second step, when you want it:
+"Install" below.
+
 ## What it is based on (and what it is not)
 
 On stored sessions of our own agent, we found 16 moments where the agent, shown the history as it was,
@@ -208,6 +260,9 @@ with your wording under `--with-text`, and a short part says how many lessons th
 many this agent is given, and how the period's repeats fall on lessons you keep and lessons you
 dropped. The file is only read. If it cannot be read, the page says so in one line and prints the
 review's own numbers.
+
+A sample of the page, on made-up data: [`sample-receipt.txt`](sample-receipt.txt), or
+`python -m satis_counter.sample` (it is written by the same code, on a made-up folder it removes again).
 
 The page holds counts and dates only, so you can share it as it is. `--with-text` adds the words of
 the lessons that came back: that is content from your chats, so that page is for you. Two limits it
