@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import json
 import os
 import re
@@ -81,6 +82,12 @@ class Counter:
         self.began = self.c / "began.nights.jsonl"
         self.lessons_file = getattr(args, "lessons_file", None)
         self.agent = getattr(args, "agent", "hermes")
+        self.reader = getattr(args, "reader", "hermes")
+        self.projects = [Path(p).expanduser() for p in getattr(args, "projects", None) or []]
+        self.scan = None  # the Claude Code session files, listed once a run
+        self.left_out: dict[str, int] = {}  # lines of those files not read as events, by reason
+        self.include_scripted = bool(getattr(args, "include_scripted", False))
+        self.scripted = 0  # sessions a script started, left out of this run's list
 
     # -- log ---------------------------------------------------------------------------------
 
@@ -133,6 +140,8 @@ class Counter:
         """A session not of a skipped kind that started after the latest labelled one gets the
         next label, in order of start (on the first run: the latest `first_sessions`). A label
         is never reused or renumbered. The database is opened read-only."""
+        if self.reader == "claude-code":
+            return self.add_new_files()
         if not self.db.is_file():
             raise FileNotFoundError("state.db")
         rows = self.labels()
@@ -195,6 +204,56 @@ class Counter:
                 added.append(f"{PREFIX}{n:02d}")
         return added
 
+    def add_new_files(self) -> list[str]:
+        """The same rule for `--reader claude-code`: the session files of the folders named with
+        `--projects`, by the time of their first line. Read-only; no folder is read by default."""
+        from . import claude_code_import
+
+        # A name with `*`, `?` or `[` is a pattern the owner typed: it is matched again on every
+        # run (a folder a working directory, so folders come and go); what it matches today is read.
+        folders: list[Path] = []
+        for name in self.projects:
+            if any(mark in str(name) for mark in "*?["):
+                folders += sorted(Path(match) for match in glob.glob(str(name)) if Path(match).is_dir())
+            else:
+                folders.append(name)
+        if not folders:
+            raise session_import.SessionImportError("no folder matches the patterns given with --projects")
+        self.scan = claude_code_import.Scan(folders)
+        # A session a script started (`claude -p`, the SDK) has a brief where a person's words
+        # would be: its "corrections" are another program's. Left out unless asked for, as the
+        # Hermes reader leaves out `cron` and `oneshot` sessions.
+        sessions = [s for s in self.scan.sessions if self.include_scripted or not s["scripted"]]
+        self.scripted = len(self.scan.sessions) - len(sessions)
+        rows = self.labels()
+        ids = [r[2] for r in rows]
+        nums = [int(r[0][len(PREFIX) :]) for r in rows if re.fullmatch(rf"{PREFIX}\d+", r[0])]
+        start = {s["id"]: s["start"] for s in sessions}
+        mark = self.c / "latest-start"
+        latest = max((start[sid] for sid in ids if sid in start), default=None)
+        if latest is None and ids:
+            with contextlib.suppress(OSError, ValueError):
+                latest = json.loads(mark.read_text())
+            if isinstance(latest, bool) or not isinstance(latest, (int, float)):
+                latest = None
+        if latest is not None:
+            new = [s["id"] for s in sessions if s["start"] > latest and s["id"] not in ids]
+        else:
+            new = [s["id"] for s in sessions if s["id"] not in ids][-self.first_sessions :]
+        top = max((start[sid] for sid in [*ids, *new] if sid in start), default=None)
+        if top is not None and (latest is None or top >= latest):
+            mark.write_text(json.dumps(top) + "\n")
+        if not self.map.exists():
+            self.map.write_text(HEADER + "\n")
+        added = []
+        n = max(nums, default=0)
+        with open(self.map, "a") as f:
+            for sid in new:
+                n += 1
+                f.write(f"{PREFIX}{n:02d} claude-code {sid}\n")
+                added.append(f"{PREFIX}{n:02d}")
+        return added
+
     def import_all(self) -> int:
         """Each labelled session read again (a session may have grown) into `import/`.
 
@@ -206,13 +265,22 @@ class Counter:
         gone = 0
         for label, _profile, sid in self.labels():
             try:
-                loaded = session_import.load(self.db, [sid], label=label)
+                if self.scan is not None:
+                    loaded = self.scan.load(sid, label=label)
+                else:
+                    loaded = session_import.load(self.db, [sid], label=label)
             except session_import.SessionGoneError:
                 if not (out / f"{label}.events.jsonl").is_file():
                     raise
                 gone += 1
                 continue
             found = session_import.steps(loaded["events"], cuts=loaded["cuts"])
+            if self.scan is not None:
+                from . import claude_code_import
+
+                claude_code_import.attach(found, loaded["calls"])
+                for reason, n in loaded["left_out"].items():
+                    self.left_out[reason] = self.left_out.get(reason, 0) + n
             session_import.write(out, label, loaded, found)
         return gone
 
@@ -338,6 +406,59 @@ class Counter:
 
     # -- the night ---------------------------------------------------------------------------
 
+    def count_only(self) -> str:
+        """`--count-only`: what a run would read, in numbers. The sessions are labelled and
+        imported and the nights are cut, as on any run (all on this machine); no call is made."""
+        self.add_new_sessions()
+        self.import_all()
+        rc, text = self.night_cmd()
+        if rc != 0:
+            return (text.strip().splitlines() or ["review failed"])[-1][:300]
+        source = self.c / "import"
+        events = chars = 0
+        for label, _profile, _sid in self.labels():
+            for event in step_exam.read_jsonl(source / f"{label}.events.jsonl")[1:]:
+                events += 1
+                chars += len(event["text"])
+        nights = self.c / "review" / f"{self.group}.review.nights.jsonl"
+        stretches = len(step_exam.read_jsonl(nights)) if nights.exists() else 0
+        nxt = self.c / "review" / f"{self.group}.review.next.jsonl"
+        ask = len(json.loads(nxt.read_text().splitlines()[0])["prompt"]) if nxt.exists() else 0
+        first = not (self.c / "first-night.done").exists()
+        calls, cap = (FIRST_CALLS, FIRST_CHARS) if first else (NIGHT_CALLS, NIGHT_CHARS)
+        out = self.left_out
+        left = (
+            f"\nLines of the session files not read as events: {out.get('unread', 0):,} not readable, "
+            f"{out.get('copies', 0):,} stored a second time, {out.get('helper', 0):,} of helper agents, "
+            f"{out.get('notes', 0):,} notes of the program, {out.get('other', 0):,} of other kinds."
+            if self.scan is not None
+            else ""
+        )
+        if self.scan is not None and self.scripted:
+            left += (
+                f"\nSessions left out because a script started them (`claude -p` or the SDK; their "
+                f"first message is a brief, not a person's): {self.scripted:,} of "
+                f"{len(self.scan.sessions):,} in the folders. `--include-scripted` reads them too. "
+                "(The others were not started through the SDK; that is all the files say.)"
+            )
+        return (
+            f"{len(self.labels())} sessions labelled; {events:,} events, {chars:,} characters in them; "
+            f"{stretches} working stretches.\n"
+            + (
+                f"The next ask holds {ask:,} characters"
+                + (
+                    f" (over the {ASK_MAX:,} one ask may hold: the counter would stop there)"
+                    if ask > ASK_MAX
+                    else ""
+                )
+                + "."
+                if ask
+                else "Nothing is owed an ask now."
+            )
+            + f"\nA {'first ' if first else ''}run asks at most {calls} times and sends at most {cap:,} "
+            "characters in all, whatever the sessions hold." + left + "\nNo call was made."
+        )
+
     def run(self) -> None:
         # (1)
         if self.stop.exists():
@@ -379,6 +500,8 @@ class Counter:
             self.log(f"{gone} labelled sessions are no longer in the database; their last import is kept")
         if added:
             self.log("new sessions labelled: " + " ".join(added))
+        if self.scripted:
+            self.log(f"sessions a script started, left out: {self.scripted} (--include-scripted reads them)")
 
         state = {"calls": 0, "chars": 0, "tokens": 0}
         end = None
@@ -505,6 +628,24 @@ def parser() -> argparse.ArgumentParser:
         "--lessons-file", help="also keep a lesson file (satis-lessons/1) current; outside any repository"
     )
     p.add_argument("--agent", default="hermes", help="the label this agent has in the lesson file")
+    p.add_argument(
+        "--reader", choices=("hermes", "claude-code"), default="hermes",
+        help="whose stored sessions are read: Hermes's database, or Claude Code's session files",
+    )  # fmt: skip
+    p.add_argument(
+        "--projects", nargs="+", metavar="FOLDER",
+        help="with --reader claude-code: each project folder of session files to read, by name or by a "
+        "quoted pattern (`*`) matched again on every run; none is read by default",
+    )  # fmt: skip
+    p.add_argument(
+        "--include-scripted", action="store_true",
+        help="with --reader claude-code: also read sessions a script started (`claude -p`, the SDK); "
+        "left out by default, because their first message is a brief and not a person's",
+    )  # fmt: skip
+    p.add_argument(
+        "--count-only", action="store_true",
+        help="label, import and cut into stretches, print the counts, and make no call",
+    )  # fmt: skip
     return p
 
 
@@ -516,8 +657,26 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if (args.reader == "claude-code") != bool(args.projects):
+        print(
+            "satis_counter: --reader claude-code needs --projects FOLDER [FOLDER ...] (no folder is "
+            "read by default); --projects is for that reader only",
+            file=sys.stderr,
+        )
+        return 2
     os.umask(0o077)
     counter = Counter(args)
+    if args.count_only:
+        try:
+            counter.c.mkdir(mode=0o700, parents=True, exist_ok=True)
+            print(counter.count_only())
+        except session_import.SessionImportError as ex:
+            print("satis_counter: " + " ".join(str(ex).replace(str(Path.home()), "~").split())[:300])
+            return 2
+        except Exception as ex:
+            print(f"satis_counter: not counted ({type(ex).__name__})")
+            return 2
+        return 0
     try:
         counter.c.mkdir(mode=0o700, parents=True, exist_ok=True)
         counter.run()

@@ -23,6 +23,20 @@ Other auxiliary rows come from the database, which holds no time for them: they 
 their session started. The agent's own session total holds the plain calls and the cache
 refreshes; every other auxiliary line is marked as not in it.
 
+**A second agent: `--reader claude-code --projects FOLDER [FOLDER ...]`** (the folders the
+nightly counter is given, by name or by a pattern you type; none is read by default; `--dir` is
+that agent's counter folder). A line is a session's model calls on one model on one day, from the
+usage each answer recorded in the session file. Three classes: "session" (the session's own
+calls), "scripted" (the same for a session a script started with `claude -p` or the SDK: the
+files mark it `entrypoint: sdk-cli`; the nightly counter leaves such sessions out, the cost
+keeps them) and "sub-agent" (helper agents the session started). A helper's calls stored
+inside the session file are always counted. Helper
+agents' own files beside it are not opened unless you add `--helper-usage`, which takes from them
+the token counts, the model's name and the time, nothing else; without it `coverage.json` and
+the printed line say how many such files were left out, and the cost is then too low by their
+calls. The files hold no result for a run, so no line has an outcome. Lines of a session whose
+file is gone are kept from earlier runs.
+
 The log is the only place a call's time and model are written, and logs rotate: the file covers
 the days the log still holds. Run it nightly to keep more (it keeps the lines of days the log
 no longer covers).
@@ -43,6 +57,8 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
 
 import argparse
 import collections
+import glob
+import hashlib
 import json
 import os
 import re
@@ -323,6 +339,113 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
     return rows, coverage
 
 
+SESSION, HELPERS, SCRIPTED = "session", "sub-agent", "scripted"
+
+
+def _key(name: str) -> str:
+    """A session's mark in the runs file: not its id, and nothing of its text."""
+    return hashlib.sha256(name.encode()).hexdigest()[:12]
+
+
+def claude_code_runs(
+    names: list[str], *, helper_usage: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any], set[str]]:
+    """Runs from Claude Code's session files, the coverage, and the marks of everything read now."""
+    from . import claude_code_import
+    from .session_import import SessionImportError
+
+    folders: list[Path] = []
+    for name in names:
+        name = os.path.expanduser(name)
+        if any(mark in name for mark in "*?["):
+            folders += sorted(Path(match) for match in glob.glob(name) if Path(match).is_dir())
+        else:
+            folders.append(Path(name))
+    try:
+        if not folders:
+            raise SessionImportError("no folder matches the patterns given with --projects")
+        scan = claude_code_import.Scan(folders)
+        # (mark, class, model, day) -> [calls, input, cache write, cache read, output, largest prompt]
+        sums: dict[tuple[str, str, str | None, str], list[int]] = collections.defaultdict(lambda: [0] * 6)
+        marks, seen_helper, counts = set(), set(), collections.Counter()
+
+        def add(mark: str, kind: str, call: dict[str, Any], fallback: float) -> None:
+            usage = [call["usage"].get(name, 0) for name in claude_code_import.USAGE]
+            inp, out, cw, cr = usage
+            at = call["t"] if call["t"] is not None else fallback
+            day = time.strftime("%Y-%m-%d", time.localtime(at))
+            line = sums[mark, kind, call.get("model"), day]
+            line[0] += 1
+            for n, value in enumerate((inp, cw, cr, out), start=1):
+                line[n] += value
+            line[5] = max(line[5], inp + cw + cr)
+            counts[kind] += 1
+
+        for session in scan.sessions:
+            mark = _key(session["id"])
+            marks.add(mark)
+            loaded = scan.load(session["id"], label="S")
+            for call in loaded["calls"]:
+                add(mark, SCRIPTED if session["scripted"] else SESSION, call, session["start"])
+            for call in loaded["helper_calls"]:
+                if call["id"] not in seen_helper:  # a resumed session's file repeats them
+                    seen_helper.add(call["id"])
+                    add(mark, HELPERS, call, session["start"])
+            counts["sessions_with_calls"] += bool(loaded["calls"] or loaded["helper_calls"])
+        counts["helper_calls_in_session_files"] = counts[HELPERS]
+        files = scan.helper_files()
+        starts = {s["id"]: s["start"] for s in scan.sessions}
+        for path in files:
+            # below `<session id>/subagents/` the file is its session's; else it stands alone
+            owner = path.parent.parent.name if path.parent.name == "subagents" else path.stem
+            marks.add(_key(owner))
+            if not helper_usage:
+                continue
+            for call in claude_code_import.usage_only(path):
+                if call["id"] not in seen_helper:
+                    seen_helper.add(call["id"])
+                    add(_key(owner), HELPERS, call, starts.get(owner, path.stat().st_mtime))
+    except SessionImportError as error:
+        raise CostError(str(error)) from None
+    rows = [
+        {"class": kind, "model": model, "day": day, "calls": line[0], "session": mark}
+        | {"usage": _usage(*line[1:5]), "largest_prompt": line[5]}
+        for (mark, kind, model, day), line in sorted(
+            sums.items(), key=lambda item: (item[0][3], str(item[0]))
+        )
+    ]
+    days = sorted(row["day"] for row in rows)
+    coverage = {
+        "method": "claude-code-runs-v1",
+        "from": days[0] if days else None,
+        "to": days[-1] if days else None,
+        "folders": len(folders),
+        "sessions": len(scan.sessions),
+        "sessions_with_calls": counts["sessions_with_calls"],
+        "calls": counts[SESSION] + counts[SCRIPTED],
+        "scripted_calls": counts[SCRIPTED],
+        "scripted_sessions": sum(s["scripted"] for s in scan.sessions),
+        "helper_calls": counts[HELPERS],
+        "helper_calls_in_session_files": counts["helper_calls_in_session_files"],
+        "helper_files": len(files),
+        "helper_files_not_read": 0 if helper_usage else len(files),
+    }
+    return rows, coverage, marks
+
+
+def merge_sessions(
+    old: list[dict[str, Any]], new: list[dict[str, Any]], marks: set[str], coverage: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Lines of sessions whose files are gone are kept; every session read now is written afresh."""
+    kept = [row for row in old if isinstance(row.get("session"), str) and row["session"] not in marks]
+    kept = [row for row in kept if isinstance(row.get("day"), str)]
+    if kept:
+        coverage["kept_from_earlier_runs"] = len(kept)
+        coverage["from"] = min([row["day"] for row in kept] + [coverage["from"] or "9999"])
+        coverage["to"] = max([row["day"] for row in kept] + [coverage["to"] or ""])
+    return sorted(kept + new, key=lambda row: row["day"])
+
+
 def merge(
     old: list[dict[str, Any]], new: list[dict[str, Any]], coverage: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -339,6 +462,18 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", required=True, help="the counter's private folder; `cost/` is written inside it")
     p.add_argument("--state-db", default="~/.hermes/state.db", help="the agent's database, read only")
     p.add_argument("--log", nargs="+", help="the agent's log files (default: agent.log* beside the database)")
+    p.add_argument(
+        "--reader", choices=("hermes", "claude-code"), default="hermes",
+        help="whose record to read (default: hermes, its database and log)",
+    )  # fmt: skip
+    p.add_argument(
+        "--projects", nargs="+", metavar="FOLDER",
+        help="with --reader claude-code: each project folder of session files, by name or by a pattern",
+    )  # fmt: skip
+    p.add_argument(
+        "--helper-usage", action="store_true",
+        help="with --reader claude-code: also take the token counts (only) from helper agents' own files",
+    )  # fmt: skip
     return p
 
 
@@ -351,8 +486,19 @@ def main(argv: list[str] | None = None) -> int:
         else sorted((db.parent / "logs").glob("agent.log*"))
     )
     out = Path(args.dir).expanduser() / "cost"
+    if (args.reader == "claude-code") != bool(args.projects) or (args.helper_usage and not args.projects):
+        print(
+            "satis_counter.cost: --reader claude-code needs --projects FOLDER [FOLDER ...] (no folder is "
+            "read by default); --projects and --helper-usage are for that reader only",
+            file=sys.stderr,
+        )
+        return 2
+    marks: set[str] | None = None
     try:
-        rows, coverage = make_runs(db, logs)
+        if args.projects:
+            rows, coverage, marks = claude_code_runs(args.projects, helper_usage=args.helper_usage)
+        else:
+            rows, coverage = make_runs(db, logs)
     except CostError as error:
         print(f"satis_counter.cost: {error}", file=sys.stderr)
         return 2
@@ -366,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if isinstance(row, dict):
                 old.append(row)
-    rows = merge(old, rows, coverage)
+    rows = merge(old, rows, coverage) if marks is None else merge_sessions(old, rows, marks, coverage)
     coverage["made"] = time.strftime("%Y-%m-%d %H:%M")
     for name, text in (
         ("runs.jsonl", "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows)),
@@ -376,6 +522,32 @@ def main(argv: list[str] | None = None) -> int:
         tmp.write_text(text, encoding="utf-8")
         os.chmod(tmp, 0o600)
         os.replace(tmp, out / name)
+    if marks is not None:
+        left = coverage["helper_files_not_read"]
+        print(
+            f"{len(rows):,} lines for {coverage['from']} to {coverage['to']}: {coverage['calls']:,} model "
+            f"calls in {coverage['sessions_with_calls']:,} sessions, {coverage['helper_calls']:,} calls of "
+            "helper agents."
+            + (
+                f" Not read: {left:,} helper agent file{'' if left == 1 else 's'} beside the sessions; "
+                "their calls are not in the cost (--helper-usage takes their token counts only)."
+                + (
+                    " That is more helper files than sessions: what is left out may be a large part "
+                    "of the spend."
+                    if left > coverage["sessions"]
+                    else ""
+                )
+                if left
+                else ""
+            )
+            + (
+                f" {coverage['scripted_calls']:,} of the calls are in {coverage['scripted_sessions']:,} "
+                'sessions a script started (class "scripted").'
+                if coverage["scripted_sessions"]
+                else ""
+            )
+        )
+        return 0
     print(
         f"{len(rows):,} lines for {coverage['from']} to {coverage['to']}: {coverage['calls']:,} model calls "
         f"in {coverage['sessions_with_calls']:,} sessions, {coverage['reviews_logged']:,} background reviews."

@@ -112,6 +112,8 @@ block is the weakest way to deliver a lesson, and the only one some agents allow
 python -m satis_lessons check FILE
 python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
 python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
+python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
+python -m satis_lessons same FILE LATER_ID EARLIER_ID
 ```
 
 (Run with the folder that holds `satis_lessons` on `PYTHONPATH`. Standard library only; `check` and
@@ -148,6 +150,48 @@ python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [
   - A file written by the first draft (a header with `imported` and no `seen`) is refused with a
     line saying so; no such file exists outside our tests.
 - `block` prints the block, or writes it with `--out` (outside any repository).
+- `crossing` and `same`: see "The same lesson on two agents" below.
+
+## The same lesson on two agents
+
+A counter reads one agent and is shown only that agent's lessons. When you tell a second agent
+what you once told the first, its counter writes that down as a new lesson, and the file ends up
+with two lessons that say one thing: the first is not marked as said again, and nothing shows that
+it did not carry over. Two commands close that, and only the second changes the file.
+
+- `crossing FILE --ask-command "CMD ..."` asks a model once. It takes the kept lessons learned
+  in the last `--days` days (default 7) that have a `from`, puts each beside the kept lessons
+  learned earlier on your other agents, and asks which say the same thing. `CMD` is a command of
+  yours that takes the question on its standard input and prints the answer (for example your
+  agent's own one-shot mode); it is split into words and run without a shell. The question holds
+  the text of those lessons, so it goes where your command sends it and nowhere else.
+  - Writing `CMD`: the whole command is one quoted argument; there is no shell, so `~`, `$HOME`
+    and pipes do not work (give full paths), and an empty argument inside it is written `""`.
+    Make it a clean ask: no tools, none of your hooks, plugins or tool servers, and no stored
+    session, or the question runs with all of them and is kept beside your own sessions. With
+    Claude Code, `-p` with no prompt reads the question from standard input:
+    `--ask-command 'claude -p --model MODEL --tools "" --safe-mode --strict-mcp-config --no-session-persistence'`.
+  - It takes back pairs of lesson numbers only. A pair is kept only if it could be one: a lesson
+    asked about, with an earlier kept lesson of another agent that was in the question. A lesson
+    named with two partners gets neither.
+  - The pairs are noted in `FILE.crossings.jsonl` (mode 600): numbers, days and counts, never a
+    lesson's text. Neither the question nor the answer is stored. The lesson file is not changed.
+  - A lesson is asked about once. If the command fails or the answer holds no list, nothing is
+    noted and the same lessons are asked about next time. Without `--ask-command` it prints what
+    it would ask (counts and characters) and calls nothing.
+  - One ask holds at most 40 lessons asked about and 60,000 characters; what has no room is said
+    in the printed line (more lessons wait for the next ask; the least recently said earlier
+    lessons are left out).
+- `same FILE LATER_ID EARLIER_ID` is your yes to a pair, whether a model proposed it or you saw
+  it yourself. The later lesson's `state` becomes `{"replaced_by": EARLIER_ID}` and the earlier
+  lesson gets one `said_again` entry: the day the later one was learned, on the later one's
+  agent. It is the one command here that changes `state`, because you ran it. If the earlier
+  lesson's scope does not reach the other agent (a `step` lesson stays with its agent), it says
+  so and leaves `scope` to you.
+
+A proposed pair is a model's reading and is never counted. What is counted is your yes. How often
+the model's pairs are right has not been measured on real lessons; on made-up ones only the
+plumbing is tested.
 
 ## The Hermes check reads it
 

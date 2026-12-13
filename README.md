@@ -50,7 +50,7 @@ night on two chats (5 model calls):
 The line to read is the one with "corrections": how many times you corrected the agent, how many
 lessons were kept, and how many corrections said a kept lesson again. The line "in the 0 nights since
 the counter's first night" is all zeros on the first night; it starts to count from the second.
-Command 3 on the same day counts today too and says so in its second line; from the next day the page
+Command 3 on the same day counts today too and says so in its third line; from the next day the page
 ends with the day before.
 
 ("night done" means everything waiting was read. Any other ending names its reason, and the next run
@@ -346,6 +346,94 @@ something on the agent (a model, a shorter context):
   rises, and no alarm is not proof the work stayed as good. It sees only what you corrected in a
   chat, as a model read it; not scheduled jobs, not a mistake you did not notice.
 
+## Counting a second agent: Claude Code (early)
+
+The counter can also read the sessions Claude Code stores, instead of the Hermes database. Same
+counting, same files in the counter's folder, same receipt. Read this section before the first run.
+
+**What it reads.** Claude Code keeps one folder a project (under `~/.claude/projects/` on a default
+setup), with one file a session. The counter reads only the folders you name with `--projects`, only the
+session files directly inside them, read-only. There is no default folder.
+
+**Start with the counts. This makes no model call and sends nothing anywhere:**
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter \
+  --dir /full/path/to/cc-counter --reader claude-code --agent claude-code \
+  --projects /full/path/to/one/project/folder --count-only
+```
+
+It labels the sessions, prints how many sessions, events and characters it would read, how many
+sessions it left out and why, and how large the next ask would be. The same command without
+`--count-only` is the nightly run (it asks through the `claude` command, as for Hermes; schedule it
+the same way). Use a counter folder of its own for each agent, and give `--agent claude-code` so the
+lessons carry that label in your lesson file.
+
+**Four things to know before you trust a number:**
+
+- **The layout of these session files is not documented by their vendor** and can change with any
+  release of Claude Code. We read it from third-party descriptions and from one real folder (counts
+  only). A line the reader does not understand is left out and counted ("not readable"), never
+  guessed at. If that count is not 0, or the counts look wrong after an update, stop and tell us.
+- **"A person's session" means only "not started through the SDK".** A session a script started
+  (`claude -p`, the SDK) is marked in its file, and the counter leaves it out, because its first
+  message is a brief and not something you said; the run says how many it left out.
+  `--include-scripted` reads them too. A session that another program opened in the desktop app is
+  not marked, and counts as yours. If programs drive your Claude Code, the corrections found may not
+  be a person's.
+- **Helper agents' spend is left out unless you ask.** Sub-agents a session started keep their own
+  files beside it. They are never read for text, and the cost (below) does not open them by default:
+  it is then too low, and the receipt says by how many files.
+- **A pattern reads every folder it matches.** `--projects` takes names or quoted patterns, and a
+  pattern is matched again on every run. `'/.../projects/*'` is every project you have, including
+  ones you may not want read or sent to a model, and every project you start later. Name folders one
+  by one unless you mean that.
+
+Claude Code removes old session files (after 30 days unless you set otherwise), so a counter run less
+often than that misses sessions.
+
+**What Claude Code cost.** As for Hermes, a separate command with no model call; it takes token counts,
+the model's name and the day from the same folders, never text:
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.cost \
+  --dir /full/path/to/cc-counter --reader claude-code --projects /full/path/to/one/project/folder
+```
+
+The classes are "session" (your sessions), "scripted" (sessions a script started: the cost keeps them,
+the counter does not) and "sub-agent". `--helper-usage` also opens the helper agents' own files, for
+the token counts only. These files hold no result for a run, so the receipt has no "ended with
+nothing" line for Claude Code.
+
+| Option | Command | What it does |
+|---|---|---|
+| `--reader claude-code` | counter, cost | read Claude Code's session files instead of the Hermes database; needs `--projects` |
+| `--projects FOLDER ...` | counter, cost | the project folders to read, by name or quoted pattern; none by default |
+| `--count-only` | counter | label, import, count and print; no model call |
+| `--include-scripted` | counter | also read sessions a script started (left out by default) |
+| `--helper-usage` | cost | also take token counts from helper agents' own files (not opened by default) |
+
+### One page for several agents
+
+With a counter folder for each agent, one command prints a line an agent (no model call, nothing
+written; counts, dates and your labels only):
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.agents \
+  --agent hermes=/full/path/to/agent-counter --agent claude-code=/full/path/to/cc-counter \
+  --lessons-file /full/path/to/lessons.jsonl
+```
+
+Each agent's numbers are exactly its own weekly receipt's, with how it was counted. A total adds only
+lines counted the same way. It prints no number for a lesson learned on one agent and said again on
+another: each counter reads one agent's record and knows only that agent's lessons, so such a repeat
+is written down as a new lesson (see "The same lesson on two agents" in
+[`lesson-format.md`](lesson-format.md)). Other options: `--check-log LABEL=FILE` (that agent's check
+log), `--prices FILE`, `--until`, `--days`, `--json`.
+
+This part is the least tried: one real folder, counts only, and no full night on anyone's real
+Claude Code sessions yet.
+
 ## Settings
 
 | Setting | Default | What it does |
@@ -420,3 +508,11 @@ it, or a slow model answer would block the call instead of letting it run.
 
 We would like to hear what it stopped, what it should have stopped, and what it cost you. Counts from
 the log are enough; please do not send us your sessions or lessons.
+
+**After a week, what we would like back.** Run `python -m satis_counter.receipt --dir <your counter
+folder>` and paste the page it prints into an issue on this repository (leave `--with-text` off). The
+page holds counts, dates and the label you gave your agent; never a lesson, a message, a tool
+argument, a file name or a model's name. If you would rather not paste it, five numbers are enough: nights
+reviewed, corrections found, lessons kept, how many came back, and the review's input tokens. And one
+sentence the page cannot give us: was any lesson wrong, or not something you actually said? Please do
+not send sessions, lessons or the log itself.

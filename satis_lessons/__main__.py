@@ -3,19 +3,27 @@
     python -m satis_lessons check FILE
     python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
     python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
+    python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
+    python -m satis_lessons same FILE LATER_ID EARLIER_ID
 
 `check` prints every problem by line (never the lesson's text) and exits 1 when the file is not
 valid. `from-counter` brings a nightly counter's lessons and repeats into FILE (made when it is
 not there; never written over when it cannot be read) and prints counts. `block` prints the kept
-lessons as one plain block to paste into an agent's instructions.
+lessons as one plain block to paste into an agent's instructions. `crossing` asks once, through
+your own command, which of the lessons learned lately on one agent say what an earlier lesson of
+another agent says, and notes the pairs by number (without `--ask-command` it only counts what it
+would ask). `same` is your yes to a pair: the later lesson is replaced by the earlier one, which
+notes that it was said again on the other agent.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
+from . import crossing as x
 from . import store as s
 
 
@@ -35,6 +43,16 @@ def main(argv: list[str] | None = None) -> int:
     block.add_argument("--max-chars", type=int)
     block.add_argument("--limit", type=int)
     block.add_argument("--out")
+    cross = commands.add_parser("crossing")
+    cross.add_argument("file")
+    cross.add_argument("--ask-command")
+    cross.add_argument("--days", type=int, default=7)
+    cross.add_argument("--until")
+    cross.add_argument("--timeout", type=float, default=x.TIMEOUT)
+    yes = commands.add_parser("same")
+    yes.add_argument("file")
+    yes.add_argument("later", type=int)
+    yes.add_argument("earlier", type=int)
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
@@ -51,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
             c = s.counts(store)
             print(
                 f"valid {s.FORMAT}: {c['lessons']} lessons ({c['kept']} kept; {c['reply']} reply, "
-                f"{c['step']} step), said again {c['said_again']} times, "
+                f"{c['step']} step), said again {c['said_again']} time{'' if c['said_again'] == 1 else 's'}, "
                 f"learned on {c['agents']} agent{'' if c['agents'] == 1 else 's'}"
             )
             return 0
@@ -70,6 +88,52 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if n := changed["warnings"]:
                 print(f"{n} warning{'' if n == 1 else 's'}: `check` says which lines")
+            return 0
+        if args.command == "crossing":
+            try:
+                until = date.fromisoformat(args.until) if args.until else None
+            except ValueError:
+                raise s.LessonsError("--until is a date, YYYY-MM-DD") from None
+            got = x.ask(args.file, args.ask_command, args.days, until, args.timeout)
+            if not got["new"]:
+                print("nothing to ask: no lesson of these days has an earlier lesson of another agent")
+                return 0
+            what = (
+                f"{got['new']} lesson{'' if got['new'] == 1 else 's'} learned in these days, held against "
+                f"{got['against']} earlier one{'' if got['against'] == 1 else 's'} of other agents "
+                f"({got['chars']:,} characters)"
+            )
+            if got["left_out"]:
+                what += f"; {got['left_out']} earlier ones had no room"
+            if got["waiting"]:
+                what += f"; {got['waiting']} more wait for the next ask"
+            if not got["called"]:
+                print(f"would ask: {what}. No call without --ask-command.")
+                return 0
+            print(f"asked once: {what}.")
+            print(
+                f"{got['pairs']} pair{'' if got['pairs'] == 1 else 's'} may be the same lesson"
+                + (f"; {got['refused']} named pairs could not be one (left out)" if got["refused"] else "")
+                + ". Nothing in the lesson file changed; a pair counts only after `same FILE LATER EARLIER`."
+            )
+            held = s.read(Path(args.file).expanduser())
+            for pair in x.proposals(held, x.read_notes(args.file)):
+                print(
+                    f"  lesson {pair['new']} ({pair['said_on']}, {pair['on']}) may be lesson "
+                    f"{pair['old']} ({pair['learned_on']}) said again"
+                )
+            return 0
+        if args.command == "same":
+            done = x.same(args.file, args.later, args.earlier)
+            print(
+                f"lesson {args.later} is now replaced by lesson {args.earlier}, which notes it was said "
+                f"again on {done['day']}" + (f" on {done['said_on']}" if done["said_on"] else "")
+            )
+            if not done["reaches"]:
+                print(
+                    f"lesson {args.earlier} is not given to {done['said_on']} (its scope); add that "
+                    "label to its `scope` if it should hold there"
+                )
             return 0
         text = s.block(s.read(Path(args.file).expanduser()), args.agent, args.max_chars, args.limit)
         if args.out:

@@ -62,6 +62,8 @@ DEFAULT_TIMEOUT = 20.0
 MAX_TIMEOUT = 25.0
 #: Seconds the whole callback may run past `timeout_seconds` before it gives up and lets the call run.
 TIMEOUT_MARGIN = 1.0
+#: The log line's own limit, after the check: the callback ends by `timeout_seconds` + 1.5 s at the latest.
+LOG_TIMEOUT = 0.5
 REPLY_SHOWN = 1_000  # characters of a suggested reply shown in the block message
 TURNS_KEPT = 256  # turns whose counts are remembered
 LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
@@ -586,9 +588,13 @@ class Checker:
     def __call__(self, tool_name: str = "", args: Any = None, **ids: Any) -> dict[str, str] | None:
         if self.settings.mode not in ("observe", "block"):
             return None
-        started = self.clock()
-        record: dict[str, Any] = {"tool": str(tool_name), "session": _hashed(ids.get("session_id"))}
+        code: str = "internal_error"
+        directive: dict[str, str] | None = None
+        record: dict[str, Any] = {}
+        started: float | None = None
         try:
+            started = self.clock()
+            record.update(tool=str(tool_name), session=_hashed(ids.get("session_id")))
             # The model call has its own limit inside; this outer one also ends a slow read of the
             # lessons file or the session database, so the callback returns inside the harness's limit.
             found: dict[str, Any] = {}  # the worker's own, so one left running never touches `record`
@@ -604,8 +610,10 @@ class Checker:
         except BaseException:  # never let the check stop the agent: a raised callback blocks the call
             code, directive = "internal_error", None
         try:
-            record["seconds"] = round(self.clock() - started, 3)
-            self._log(code, record)
+            if started is not None:
+                record["seconds"] = round(self.clock() - started, 3)
+            # The log has its own short limit: a disk that hangs costs a log line, never the call.
+            call_with_timeout(lambda: self._log(code, dict(record)), LOG_TIMEOUT)
         except KeyboardInterrupt:
             raise
         except BaseException:  # noqa: S110 - the log is best effort; the decision stands

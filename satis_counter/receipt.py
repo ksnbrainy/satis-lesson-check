@@ -307,6 +307,14 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
     except (cost_ledger.CostLedgerError, session_cost.SessionCostError) as error:
         raise ReceiptError(str(error).replace(str(folder), folder.name)) from None
     covered = [run["day"] for run in runs if run["day"]]
+    left_out = 0
+    try:  # the cost command's note on what it did not open (a reader of session files writes it)
+        noted = json.loads((folder / "cost" / "coverage.json").read_text(encoding="utf-8"))
+        left_out = noted.get("helper_files_not_read", 0) if isinstance(noted, dict) else 0
+    except (OSError, ValueError):
+        pass
+    if isinstance(left_out, bool) or not isinstance(left_out, int):
+        left_out = 0
     first = until - timedelta(days=days)
     now = _cost_period(runs, sheets, first, until)
     before = _cost_period(runs, sheets, first - timedelta(days=days), first)
@@ -321,6 +329,7 @@ def _cost(folder: Path, prices: Path | None, until: date, days: int) -> dict[str
         "prices_source": source,
         "covers_from": min(covered, default=None),
         "covers_to": max(covered, default=None),
+        "helper_files_not_read": left_out,
         "now": now,
         "before": before,
     }
@@ -460,6 +469,8 @@ def _amount(line: dict[str, Any], priced: bool) -> str:
 
 CLASS_WORDS = {
     "interactive": "the person's chats",
+    "session": "a session's own calls (not marked as started by a script)",
+    "scripted": "sessions a script started (`claude -p` or the SDK), not typed by a person",
     "scheduled": "jobs the agent runs on a timer",
     "sub-agent": "work the agent handed to another agent",
     "oneshot": "a single command given to the agent outside a chat",
@@ -468,6 +479,12 @@ CLASS_WORDS = {
     "auxiliary: compression": "the agent shortens a long chat to a summary",
     "auxiliary: title_generation": "the agent names a chat",
 }
+
+
+HELPERS_LEFT_OUT = (
+    "  Too low by the helper agents' calls: {n:,} of their files beside the sessions were not read "
+    "(`--helper-usage` on the cost command takes their token counts only)."
+)
 
 
 def _class_words(named: set[str]) -> list[str]:
@@ -568,6 +585,8 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
         lines.append(
             f"  The cost record ends on {cost['covers_to']}: run `python -m satis_counter.cost` again."
         )
+    if cost["helper_files_not_read"]:
+        lines.append(HELPERS_LEFT_OUT.format(n=cost["helper_files_not_read"]))
     lines.append("  A run that ended with nothing still looked at something: its cost is the most a cheaper")
     lines.append("  first look could save, not a saving.")
     return lines
@@ -647,8 +666,8 @@ def _quality_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
 
 #: A lesson that came back and has no line in the person's file: how the page names it.
 _GONE = {
-    "deleted": "a lesson you deleted from your file",
-    "not yet": "a lesson not yet in your file (the counter's next night brings it)",
+    "deleted": "a lesson no longer in your file (deleted, or left out as over 300 characters)",
+    "not yet": "a lesson not yet in your file (the counter brings it when run with --lessons-file)",
     "not known": "a lesson the counter cannot place in your file",
 }
 
@@ -674,7 +693,7 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
             for state, words in (
                 ("retired", "lessons you retired"),
                 ("replaced", "lessons you replaced"),
-                ("deleted", "lessons you deleted"),
+                ("deleted", "lessons no longer in the file"),
                 ("not yet", "lessons not yet in the file"),
                 ("not known", "lessons the counter cannot place"),
             )

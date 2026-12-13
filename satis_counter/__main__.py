@@ -7,6 +7,9 @@ if sys.version_info < (3, 12):  # noqa: UP036 - the point of this file
     import time
 
     args = sys.argv[1:]
+    said = "not run: Python %d.%d; the counter needs 3.12 or later" % sys.version_info[:2]  # noqa: UP031
+    if "--count-only" in args:  # a person asked for counts at a terminal: say it there as well
+        sys.stderr.write("satis_counter: %s (give its full path)\n" % said)  # noqa: UP031
     folder = None
     for i, arg in enumerate(args):
         if arg == "--dir" and i + 1 < len(args):
