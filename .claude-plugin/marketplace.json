@@ -1,0 +1,12 @@
+{
+  "name": "satis",
+  "description": "Satis lessons for Claude Code: one plugin, served from the repository that holds it.",
+  "owner": { "name": "Satis" },
+  "plugins": [
+    {
+      "name": "satis-lessons",
+      "source": "./",
+      "description": "Your lessons at the start of each Claude Code session, from a file you own. Watch-only."
+    }
+  ]
+}

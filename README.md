@@ -452,6 +452,12 @@ file; the second gives a planned tool call a second look, watch-only by default.
 what they do not do, and what has been tried (one real session) are on their own page:
 [`claude-code.md`](claude-code.md). The Hermes plugin is not changed by them.
 
+The same two hooks can be installed as a Claude Code plugin, watch-only, without editing a settings
+file: three commands (add this repository as a marketplace, install `satis-lessons@satis`, set the
+path of your lesson file). **Installed once so far, in a scratch project. The paths you set are kept
+in your user settings, not in the project;** the commands, what is written where and what removal
+leaves behind are on the same page, under "Install as a plugin".
+
 ### What you wrote about yourself (early)
 
 A second file you own, beside the lesson file: one sentence an entry, a preference or a fact

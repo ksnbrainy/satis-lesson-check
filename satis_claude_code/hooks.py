@@ -111,9 +111,14 @@ def session_start(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         raise
     except BaseException:
-        if not args.about_file:
-            raise
-        text = ""  # a fault in the lesson file does not cost the session the about block either
+        # A fault in the lesson file does not cost the session the about block, and it is said in
+        # one line (never a lesson's text): the agent shows it only in its debug view; a person who
+        # runs the command by hand sees why no block came.
+        sys.stderr.write(
+            "satis_claude_code: no lessons placed: the lesson file could not be read as "
+            "`satis-lessons/1` (try: python -m satis_lessons check FILE)\n"
+        )
+        text = ""
     if text:
         sys.stdout.write(text)
     entries = left = 0

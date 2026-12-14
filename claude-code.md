@@ -39,7 +39,75 @@ the counter use) and nothing else of yours:
   lesson (one naming this tool, or none).
 - **Every fault lets the call go on**: a missing or damaged lesson file, input that is not
   JSON, an ask command that fails, is slow or prints nothing, a mistyped option, a Python
-  older than 3.12. Nothing is printed in any of these cases.
+  older than 3.12. Nothing is printed on standard output in any of these cases. Two of them
+  write one line to standard error, which the agent shows only in its debug view: a Python that
+  is too old, and (at a session's start) a lesson file that cannot be read as `satis-lessons/1`,
+  for example one without its first line. `python -m satis_lessons check FILE` says what is
+  wrong with a file.
+
+## Install as a plugin (the short way; watch-only)
+
+**Status: installed once, on 2026-12-13, in a scratch project with Claude Code 2.1.332 and made-up
+files: the block arrived, both logs were written, removal worked as described below. One person,
+one machine, one version.** If a step does not do what this says, the settings in the next
+section are the way that has been tried longer.
+
+This folder is also a Claude Code plugin (`satis-lessons`) and its own marketplace (`satis`), so
+the two hooks can be installed without editing a settings file. From the project you want them
+in, with the two names in this repository's address in place of `OWNER/REPOSITORY`:
+
+```sh
+claude plugin marketplace add --scope local OWNER/REPOSITORY
+claude plugin install satis-lessons@satis --scope local
+echo '{"lessons_file": "/your/folder/lessons.jsonl"}' | claude plugin configure satis-lessons@satis --values-stdin
+```
+
+**The third command is needed: the install asks for nothing.** It only prints that the options are
+not set, and until the lesson file is set the plugin does nothing. (The install's own message
+names two other ways: `/plugin configure satis-lessons@satis` inside Claude Code, or
+`--config lessons_file=/your/folder/lessons.jsonl` on the install line. The third command above
+is the one that was tried.) The three values, all full paths:
+
+- **`lessons_file`**: your `lessons.jsonl`. Needed. Read-only.
+- **`about_file`**: your `about.jsonl`, or leave it out. See "The about file" below before you
+  set it.
+- **`python`**: leave it out when `python3.12`, `python3.13` or `python3.14` is on the `PATH`
+  Claude Code was started with (the hook finds it when `python3` itself is older); otherwise
+  the full path of a Python 3.12 or later.
+
+**What is written where. `--scope local` does not keep everything in the project:**
+
+- The project's `.claude/settings.local.json` (made if it is not there) gets the marketplace and
+  the plugin being on. Without `--scope local`, on either line, that goes to your user settings
+  and holds for every project on the machine: the same warning as for the user settings below.
+- **The three values go to your user settings** (`~/.claude/settings.json`, key `pluginConfigs`),
+  whatever the scope. So the paths of your files are in a file outside the project, and a
+  session started without the user settings (`--setting-sources project,local`) gets no block.
+- Claude Code keeps a copy of this folder under `~/.claude/plugins/cache/` and two entries in
+  its own lists under `~/.claude/plugins/`.
+- The logs (`starts.jsonl`, `checks.jsonl`) go to `~/.claude/plugins/data/satis-lessons-satis/`;
+  that path is what `--starts-log` and `--check-log` take.
+
+Read the folder before you install it, as with any plugin: Claude Code runs a plugin's hooks
+without asking again.
+
+What the plugin does is exactly the two commands above, watch-only: `session-start` with your
+files, `pre-tool` with no ask command, so no model is asked and nothing is ever stopped. It has
+no option for `--mode block` or `--ask-command`; for those use the settings below instead of the
+plugin, not both (with both, the block would be placed twice).
+
+**To take it out:** `claude plugin uninstall satis-lessons@satis --scope local`, then
+`claude plugin marketplace remove satis`. Claude Code deletes the data folder with the plugin
+(the logs; never your lesson file) and takes the three values out of your user settings. What
+stays: an empty `"pluginConfigs": {}` in the user settings; the project's
+`.claude/settings.local.json` with two empty entries (delete the file if it was made for
+this); the cached copy of the folder, which Claude Code clears later by itself.
+
+**If no block arrives:** was the third command run (`claude plugin list` shows the plugin; the
+hook says "no lesson file is set" only in the debug view)? Then `/plugin`, the "Errors" tab;
+then the hook by hand:
+`echo '{}' | CLAUDE_PLUGIN_OPTION_LESSONS_FILE=/your/folder/lessons.jsonl python3 /path/to/this/folder/hooks/satis_hook.py session-start`
+prints the block, or one line that says why not.
 
 ## Settings (one project's `.claude/settings.json`)
 

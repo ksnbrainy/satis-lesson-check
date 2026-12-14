@@ -1,0 +1,27 @@
+{
+  "name": "satis-lessons",
+  "version": "0.1.0",
+  "displayName": "Satis lessons",
+  "description": "Places the lessons from your own lesson file (and, if you choose, what you wrote about yourself) at the start of each session, and notes when a planned tool call is one a lesson is about. Watch-only: it never stops a call. No network, no model call.",
+  "author": { "name": "Satis" },
+  "license": "Apache-2.0",
+  "keywords": ["lessons", "corrections", "memory", "hooks"],
+  "userConfig": {
+    "lessons_file": {
+      "type": "file",
+      "title": "Lesson file",
+      "description": "Full path to your lesson file (lessons.jsonl; the page lesson-format.md says how to make one). Read-only.",
+      "required": true
+    },
+    "about_file": {
+      "type": "file",
+      "title": "About file (optional)",
+      "description": "Full path to what you wrote about yourself (about.jsonl; the page about-format.md). Leave empty for none."
+    },
+    "python": {
+      "type": "file",
+      "title": "Python 3.12 or later (optional)",
+      "description": "Full path to a Python 3.12 or later. Leave empty when python3.12, python3.13 or python3.14 is on your PATH."
+    }
+  }
+}
