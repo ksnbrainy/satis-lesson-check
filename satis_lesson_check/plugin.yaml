@@ -1,5 +1,5 @@
 name: satis_lesson_check
-version: "0.1.5"
+version: "0.1.7"
 requires_hermes: ">=0.21.6"
 description: >-
   Before a tool call runs, a second look at the planned step with the person's standing lessons
@@ -7,3 +7,58 @@ description: >-
   message the model sees. Standard library only.
 provides_hooks:
   - pre_tool_call
+config_schema:
+  mode:
+    type: str
+    choices: ["off", "observe", "block"]
+    default: "off"
+    label: Mode
+    description: "off: does nothing. observe: checks and logs, never blocks. block: may stop a call."
+  lessons_file:
+    type: str
+    label: Lessons file
+    description: Full path of your lesson file. Only lessons you kept are read. Empty means no check.
+  gate:
+    type: str
+    choices: ["tool", "all"]
+    default: "tool"
+    label: Gate
+    description: "tool: check only calls a kept lesson is about. all: check every call."
+  max_checks_per_turn:
+    type: int
+    default: 3
+    label: Checks a turn
+    description: Model calls the check may make in one turn. Later calls in that turn run unchecked.
+  max_checks_per_day:
+    type: int
+    default: 200
+    label: Checks a day
+    description: Model calls the check may make in one day. Later calls that day run unchecked. 0 is no limit.
+  history_chars:
+    type: int
+    default: 4000
+    label: History characters
+    description: Characters of the session's end each check sends (500 to 20000).
+  timeout_seconds:
+    type: float
+    default: 20
+    label: Time limit (seconds)
+    description: The whole check gives up after this long and the call runs. At most 25.
+  task:
+    type: str
+    default: satis_lesson_check
+    label: Auxiliary task slot
+    description: The model slot the check asks through (auxiliary.<this name> in config.yaml).
+  agent:
+    type: str
+    default: hermes
+    label: Agent label
+    description: This agent's name in a lesson file's scope.
+  log_file:
+    type: str
+    label: Log file
+    description: "Counts and codes only. Default: <hermes home>/plugin-data/satis_lesson_check/checks.jsonl"
+  state_db:
+    type: str
+    label: Session database
+    description: "Opened read-only. Default: <hermes home>/state.db"

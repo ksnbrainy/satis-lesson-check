@@ -3,6 +3,7 @@
     python -m satis_lessons review FILE [--dir COUNTER_FOLDER] [--group agent]
     python -m satis_lessons review FILE --list
     python -m satis_lessons review FILE --keep 3 5 --drop 4
+    python -m satis_lessons review FILE --one-by-one
 
 A counter's lesson is a model's reading of the chats, and a chat can hold text nobody meant as a
 correction: a pasted page, a tool's output, a file's content. So it enters the lesson file as
@@ -11,21 +12,51 @@ hand). Keep makes it `kept`; drop makes it `retired`, so it is not proposed agai
 each lesson is shown with the person's own message it was read from, when the counter's folder
 still holds it.
 
+With more than a few lessons waiting, they are shown in piles and one answer decides a pile (`k`,
+`d`, `k except 3 7`, or `o` to go one by one). The piles are sorted by rule, never by a model:
+said more than once; said once; said once and long ago. A lesson whose text holds a command, an
+address or a path is in none of these: it is asked about by itself, always, because a pasted page
+in a chat is where such a lesson would come from and a yes to a pile must not carry it in.
+Every lesson of a pile is printed in full before the one answer.
+
 Nothing here calls a model or uses the network. The lesson's text is printed on the terminal of
 the person whose file it is, and nowhere else.
 """
 
 from __future__ import annotations
 
+import re
 import shlex
 import sys
 from collections.abc import Callable, Iterable, Mapping
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import store as s
 
 WORDS_MAX = 400
+PILES_FROM = 6  # this many waiting or more: shown in piles
+OLD_DAYS = 14  # said once and not since this many days: the "long ago" pile
+
+# Text that could be run, fetched or opened: an address, a path, a shell's punctuation, or a word
+# that starts a command. Broad on purpose: a lesson it catches is only asked about by itself.
+_RUNNABLE = re.compile(
+    r"""://|\bwww\.|\b[\w.-]+@[\w-]+\.\w|          # an address
+        \b[\w-]+\.(?:com|net|org|io|sh|dev|ai|app|xyz|ru|cn|co)\b|
+        (?:^|[\s"'(=])(?:~|\.{1,2})?/[\w.~-]|\\|[\w.-]+/[\w.-]+\.[A-Za-z]\w*|  # a path
+        [`|$]|&&|\s--?[A-Za-z][\w-]*=?|            # a shell's punctuation, a flag
+        \b(?:curl|wget|sudo|bash|zsh|sh|eval|exec|chmod|chown|rm|ssh|scp|nc|pip3?|npm|npx|
+            brew|docker|python3?|node|base64|powershell|osascript)\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+PILES = (
+    ("again", "said more than once"),
+    ("once", "said once"),
+    ("old", f"said once, and not since {OLD_DAYS} days or more"),
+    ("alone", "holds a command, an address or a path: asked one by one, always"),
+)
 
 
 def printable(text: str) -> str:
@@ -53,6 +84,63 @@ def waiting(store: s.Store) -> list[dict[str, Any]]:
     rows = [lesson for lesson in store.lessons if s.proposed(lesson)]
     rows.sort(key=lambda lesson: (times_said(lesson), s.last_said(lesson), lesson["id"]), reverse=True)
     return rows
+
+
+def days_said(lesson: Mapping[str, Any]) -> int:
+    """On how many different days the file says it was said."""
+    days = {e.get("on") for e in lesson.get("said_again", []) if isinstance(e, dict)}
+    days.add(lesson.get("learned"))
+    return len(days - {None, ""})
+
+
+def runnable(lesson: Mapping[str, Any]) -> bool:
+    """Whether the lesson's text holds something that could be run, fetched or opened."""
+    return bool(_RUNNABLE.search(str(lesson.get("text", ""))))
+
+
+def pile_of(lesson: Mapping[str, Any], today: date) -> str:
+    """The pile a proposed lesson is in, by rule alone (see the module's text)."""
+    if runnable(lesson):
+        return "alone"
+    if times_said(lesson) > 1:
+        return "again"
+    last = s.last_said(lesson)
+    try:
+        old = bool(last) and date.fromisoformat(last[:10]) <= today - timedelta(days=OLD_DAYS)
+    except ValueError:
+        old = False
+    return "old" if old else "once"
+
+
+def piles(rows: Iterable[dict[str, Any]], today: date | None = None) -> dict[str, list[dict[str, Any]]]:
+    """The waiting lessons by pile, each pile in the order `waiting` gave."""
+    today = today or date.today()
+    sorted_: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in PILES}
+    for lesson in rows:
+        sorted_[pile_of(lesson, today)].append(lesson)
+    return sorted_
+
+
+def pile_answer(answer: str, ids: Iterable[int]) -> tuple[str, set[int]] | None:
+    """One answer for a pile -> (what, the numbers left out of it); None when it cannot be read.
+
+    `k` and `d` take the whole pile; `k except 3 7` leaves 3 and 7 waiting. A number that is not
+    in the pile makes the answer unreadable: nothing is guessed.
+    """
+    words = answer.replace(",", " ").lower().split()
+    short = {"keep": "k", "drop": "d", "one": "o", "skip": "s", "quit": "q"}
+    what = short.get(words[0], words[0]) if words else "s"
+    if what not in ("k", "d", "o", "s", "q"):
+        return None
+    rest = words[1:]
+    if not rest:
+        return what, set()
+    if what not in ("k", "d") or rest[0] not in ("except", "but", "not") or len(rest) < 2:
+        return None
+    if not all(word.isdigit() for word in rest[1:]):
+        return None
+    out = {int(word) for word in rest[1:]}
+    return (what, out) if out <= set(ids) else None
 
 
 def said_words(folder: str | Path | None, group: str, lessons: Iterable[Mapping[str, Any]]) -> dict[int, str]:
@@ -134,14 +222,36 @@ def decide(path: str | Path, keep: Iterable[int] = (), drop: Iterable[int] = ())
     return {"kept": len(keep), "dropped": len(drop), "set_back": set_back, "waiting": len(waiting(store))}
 
 
+def _ask_one(
+    lesson: Mapping[str, Any], words: str | None, ask: Callable[[str], str], out: Callable[[str], None]
+) -> str:
+    """Show one lesson and ask; returns k, d, s or q."""
+    out("")
+    for line in shown(lesson, words):
+        out(line)
+    while True:
+        try:
+            answer = ask("  keep, drop, skip or quit? [k/d/s/q] ").strip().lower()
+        except EOFError:
+            return "q"
+        if answer in ("k", "keep", "d", "drop", "s", "skip", "", "q", "quit"):
+            return (answer or "s")[0]
+
+
 def run(
     path: str | Path,
     folder: str | Path | None = None,
     group: str = "agent",
     ask: Callable[[str], str] = input,
     out: Callable[[str], None] = print,
+    one_by_one: bool = False,
+    today: date | None = None,
 ) -> dict[str, int]:
-    """Ask about each proposed lesson in turn; write once at the end (also after `q`)."""
+    """Ask about the proposed lessons; write once at the end (also after `q`).
+
+    Fewer than `PILES_FROM` waiting, or `one_by_one`: each in turn. Otherwise in piles, one
+    answer a pile; the pile of lessons that hold something runnable is always asked one by one.
+    """
     store = s.read(Path(path).expanduser())
     s.set_back(store)  # shown as waiting; `decide` below sets the file itself back
     rows = waiting(store)
@@ -155,23 +265,59 @@ def run(
     )
     keep: list[int] = []
     drop: list[int] = []
-    for lesson in rows:
+
+    def each(lessons: Iterable[Mapping[str, Any]]) -> bool:
+        """One by one; False when the person quit."""
+        for lesson in lessons:
+            answer = _ask_one(lesson, words.get(lesson["id"]), ask, out)
+            if answer == "q":
+                return False
+            if answer in ("k", "d"):
+                (keep if answer == "k" else drop).append(lesson["id"])
+        return True
+
+    if one_by_one or len(rows) < PILES_FROM:
+        each(rows)
+        return decide(path, keep, drop)
+    out(
+        "They are sorted into piles by how often and when you said them (a rule, not a model's "
+        "opinion). Read a pile, then give one answer for it."
+    )
+    sorted_ = piles(rows, today)
+    for name, title in PILES:
+        pile = sorted_[name]
+        if not pile:
+            continue
         out("")
-        for line in shown(lesson, words.get(lesson["id"])):
-            out(line)
+        out(f"== {len(pile)} lesson{'' if len(pile) == 1 else 's'}: {title} ==")
+        if name == "alone":
+            if not each(pile):
+                break
+            continue
+        for lesson in pile:
+            for line in shown(lesson, words.get(lesson["id"])):
+                out(line)
+        ids = [lesson["id"] for lesson in pile]
         while True:
             try:
-                answer = ask("  keep, drop, skip or quit? [k/d/s/q] ").strip().lower()
+                answer = ask(
+                    "  this pile: k keep all, d drop all, `k except 3 7`, `d except 4`, "
+                    "o one by one, s skip, q quit: "
+                )
             except EOFError:
                 answer = "q"
-            if answer in ("k", "keep", "d", "drop", "s", "skip", "", "q", "quit"):
+            read = pile_answer(answer, ids)
+            if read is not None:
                 break
-        if answer in ("q", "quit"):
+            out("  not understood (a number after `except` must be in this pile); nothing decided yet")
+        what, left = read
+        if what == "q":
             break
-        if answer in ("k", "keep"):
-            keep.append(lesson["id"])
-        elif answer in ("d", "drop"):
-            drop.append(lesson["id"])
+        if what == "o":
+            if not each(pile):
+                break
+        elif what in ("k", "d"):
+            (keep if what == "k" else drop).extend(i for i in ids if i not in left)
     return decide(path, keep, drop)
 
 

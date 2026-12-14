@@ -12,7 +12,10 @@ valid. `from-counter` brings a nightly counter's lessons and repeats into FILE (
 not there; never written over when it cannot be read) and prints counts; a lesson it adds is
 `proposed`, and no agent is given it until you keep it. `review` is where you do that: it shows
 each proposed lesson and asks keep or drop (`--list` only shows them; `--keep` and `--drop` take
-numbers and ask nothing). `block` prints the kept
+numbers and ask nothing). With six or more waiting it shows them in piles sorted by rule (said
+more than once; said once; said once long ago) and takes one answer for a pile; a lesson that
+holds a command, an address or a path is always asked about by itself (`--one-by-one`: no piles).
+`block` prints the kept
 lessons as one plain block to paste into an agent's instructions. `crossing` asks once, through
 your own command, which of the lessons learned lately on one agent say what an earlier lesson of
 another agent says, and notes the pairs by number (without `--ask-command` it only counts what it
@@ -23,6 +26,7 @@ notes that it was said again on the other agent.
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from datetime import date
 from pathlib import Path
@@ -47,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--dir")
     review.add_argument("--group", default="agent")
     review.add_argument("--list", action="store_true")
+    review.add_argument("--one-by-one", action="store_true")
     review.add_argument("--keep", type=int, nargs="*", default=[])
     review.add_argument("--drop", type=int, nargs="*", default=[])
     block = commands.add_parser("block")
@@ -102,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
             if changed["proposed"]:
                 print(
                     "no agent is given a proposed lesson; keep or drop each with "
-                    f"`python -m satis_lessons review {args.out}`"
+                    f"{r.command()} review {shlex.quote(str(args.out))}"
                 )
             if changed["filled"]:
                 print(
@@ -118,8 +123,17 @@ def main(argv: list[str] | None = None) -> int:
                 s.set_back(store)
                 rows = r.waiting(store)
                 words = r.said_words(args.dir, args.group, rows)
-                for lesson in rows:
-                    print("\n".join(r.shown(lesson, words.get(lesson["id"]))))
+                if len(rows) < r.PILES_FROM:
+                    for lesson in rows:
+                        print("\n".join(r.shown(lesson, words.get(lesson["id"]))))
+                else:
+                    sorted_ = r.piles(rows)
+                    for name, title in r.PILES:
+                        if sorted_[name]:
+                            numbers = " ".join(str(lesson["id"]) for lesson in sorted_[name])
+                            print(f"== {len(sorted_[name])}: {title} (numbers: {numbers}) ==")
+                        for lesson in sorted_[name]:
+                            print("\n".join(r.shown(lesson, words.get(lesson["id"]))))
                 print(f"{len(rows)} waiting for your decision")
                 return 0
             if args.keep or args.drop:
@@ -132,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 2
-            print(r.summary(r.run(args.file, args.dir, args.group)))
+            print(r.summary(r.run(args.file, args.dir, args.group, one_by_one=args.one_by_one)))
             return 0
         if args.command == "crossing":
             try:

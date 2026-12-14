@@ -111,6 +111,9 @@ python -m satis_lessons.about summary FILE [--lessons LESSON_FILE] [--days 7] [-
                                            [--starts STARTS_FILE]
 ```
 
+(`python` here stands for your own Python by its path, run with the folder that holds
+`satis_lessons` on `PYTHONPATH`: stock macOS has no command called `python`.)
+
 `check` prints each problem by line (never the text) and exits 0 when valid, 1 when not, 2 when
 the file cannot be read. `add` is the person's own command: it makes the file when it is not
 there, sets `learned` and `origin`, and prints the checker's warnings for the new line.

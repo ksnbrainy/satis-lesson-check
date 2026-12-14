@@ -125,7 +125,8 @@ python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--un
 python -m satis_lessons same FILE LATER_ID EARLIER_ID
 ```
 
-(Run with the folder that holds `satis_lessons` on `PYTHONPATH`. Standard library only; `check` and
+(Run with the folder that holds `satis_lessons` on `PYTHONPATH`, and your own Python by its path in
+place of `python`: stock macOS has no command called `python`. Standard library only; `check` and
 `block` were also run on Python 3.9.)
 
 - `check` prints each problem as `error|warning: line N: what` (`file:` in place of `line N:`
@@ -163,6 +164,12 @@ python -m satis_lessons same FILE LATER_ID EARLIER_ID
   keep or drop. `--list` only shows them; `--keep ID ... --drop ID ...` asks nothing. Keep sets
   `kept`, drop sets `retired`. It needs a terminal to ask, calls no model, and prints the text
   only there.
+  With six or more waiting it shows them in piles and takes one answer for a pile (`k`, `d`,
+  `k except 3 7`, `o` for one by one). The piles are sorted by rule, not by a model: said more
+  than once; said once; said once and not since 14 days. Every lesson of a pile is printed in
+  full before the answer. A lesson whose text holds a command, an address or a path is in no
+  pile and is always asked about by itself, so a yes to a pile cannot keep one (the rule is
+  broad on purpose and can be wrong both ways: read the pile). `--one-by-one`: no piles.
 - `block` prints the block, or writes it with `--out` (outside any repository).
 - `crossing` and `same`: see "The same lesson on two agents" below.
 

@@ -6,8 +6,10 @@ page, [`README.md`](README.md); the counter and the weekly page are on [`counter
 ## What it needs
 
 - Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; the manifest says
-  so as `requires_hermes`). Checked against the harness source as read on 2026-12-12 and
-  2026-12-13; not run on 0.21.6 itself.
+  so as `requires_hermes`; that floor comes from the manifest and the harness's source and was not
+  run). Tested on Hermes Agent 0.23.6: on 2026-12-14 a real tool call was checked in observe mode on a local model, with no capability granted, and the daily limit and the settings listing were tried.
+  Hermes 0.23 refuses a model with a context under 64K for its own agent loop: the harness's
+  rule, not the check's; it matters if you run a small local model.
 - Python 3.10 or later (the harness's own). Standard library only; nothing to install.
 - A lessons file: one JSON object a line, each with a `text` (the lesson, in a sentence) and optionally
   a `tool` (a tool name or a list of names the lesson is about). For example:
@@ -40,7 +42,7 @@ one turn (3 by default) the rest of that turn runs unchecked.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `mode` | `off` | `off`: nothing runs. `observe`: check and log, never stop a call. `block`: stop a call the check turned, with a message the agent sees |
+| `mode` | `off` | `"off"`: nothing runs (in YAML keep the quotes, the safe spelling). `observe`: check and log, never stop a call. `block`: stop a call the check turned, with a message the agent sees |
 | `lessons_file` | none | the lessons file (the counter's, your own lesson file, or one you wrote); none means no check |
 | `agent` | `hermes` | with your own lesson file: the label of this agent; lessons scoped to another agent are not used |
 | `gate` | `tool` | check only calls of tools a lesson names (a lesson without `tool` always lets the check run); `all`: check every call |
@@ -48,9 +50,11 @@ one turn (3 by default) the rest of that turn runs unchecked.
 | `task` | `satis_lesson_check` | the auxiliary slot the check's model call uses |
 | `timeout_seconds` | 20 | a check slower than this, the database read included, lets the call run; a value over 25 is read as 25 (the harness's own hook limit is 30 s, and past it the harness blocks the call) |
 | `max_checks_per_turn` | 3 | after this many checks in a turn, the rest of the turn runs unchecked |
+| `max_checks_per_day` | 200 | after this many model calls in one local day (counted from the check's own log, back to midnight), the rest of the day runs unchecked and the log says `day_limit`; with a limit set and no log file, no call is checked (`no_log`: the count has nowhere to live); when a write to the log fails, the one check already under way has gone out and the calls after it run unchecked until a write succeeds; two processes writing one log each keep their own count between looks at the log, so together they can reach up to about twice the limit (a limit of 20 gave 39); 0 is no limit |
 | `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | where the log goes |
 | `state_db` | `<hermes home>/state.db` | the session database, opened read-only |
 
+`hermes plugins config satis_lesson_check` lists these (the manifest carries them as `config_schema`).
 Each can also come from an environment variable `SATIS_LESSON_CHECK_<SETTING>`. To give the check its
 own model, set it in the auxiliary slot:
 
@@ -61,10 +65,30 @@ auxiliary:
     model: <model id>
 ```
 
-(or `SATIS_LESSON_CHECK_MODEL`, which also needs your consent to a model override: the harness's
-`llm.model_override` capability for this plugin; older harnesses read
-`plugins.entries.satis_lesson_check.llm.allow_model_override`. Without it every check is a `model_error`
-and the call runs).
+(or `SATIS_LESSON_CHECK_MODEL`, which also needs your consent to a model override: set
+`plugins.entries.satis_lesson_check.llm.allow_model_override: true` in `config.yaml`. The plugin
+does not declare the `llm.model_override` capability, so the harness shows no consent prompt for it.
+Without the consent every check is a `model_error` and the call runs).
+
+## Capabilities (Hermes 0.23 and later)
+
+Hermes 0.23 gates some plugin abilities behind capabilities you grant. **This plugin declares none
+and needs none for the check.** It asks through a task slot it registers itself
+(`auxiliary.satis_lesson_check`), and the harness lets a plugin use its own slot without
+`llm.task_override`; that capability is for the built-in slots, which the plugin never names (read
+in the harness source on 2026-12-14). A line at load that lists `llm.task_override` among
+capabilities not granted does not stop the check: on 0.23.6 the check reached the model with
+nothing granted (2026-12-14).
+
+If your harness refuses the slot all the same, the check asks once more without it, so the question
+goes to your agent's active model, and every log row of that process carries `"task_refused": true`.
+If you see that, the auxiliary slot you set is not being used: tell us (an issue with the log line
+is enough; it holds no text of yours).
+
+To see it work: set `mode: observe`, restart, make one tool call a lesson is about, and read the
+last line of the log. `same` or `moved_observe` means the model was asked and answered.
+`model_error` comes with `"error"`, the error's class name (for example `PluginLlmTrustError` when
+the harness refused a model override).
 
 ## What it sends where
 
@@ -77,7 +101,8 @@ and the call runs).
 - **It reads** your session database, read-only, and the lessons file.
 - **It writes** one log file, and nothing else: never your memory, prompt, settings or sessions. The log
   holds counts and labels only (time, a short hash of the session id, the tool name, the mode, a reason
-  code, the number of lessons, the prompt's length, the seconds taken). Never a lesson, an argument or a
+  code, the number of lessons, the prompt's length, the seconds taken, and on a model error the
+  error's class name). Never a lesson, an argument or a
   message.
 
 ## Cost
@@ -90,13 +115,25 @@ is checked on every call, which costs about four times as much.
 With the default tool gate, at list prices read on 2026-12-12 (no caching), that came to about $0.60
 per 100 agent steps with Claude Opus 5.5 as the check's model, and about $0.30 with Claude Sonnet 5.5.
 
-At most 3 checks a turn by default. Your cost depends on your model, your prices and how many of your
+**Which model pays.** Unless you set the auxiliary slot, the check is asked of your agent's own main
+model, at that model's price. A cheaper model in the slot is the first thing to set if cost matters.
+
+**Which lessons make it run.** In a lesson file, a lesson about replies (no tool named, not marked
+`step`) is shown to the check but never makes it run; a lesson that names tools makes it run on those
+tools; a `step` lesson with no tool, or a line with no `tool` in a plain file you wrote, makes it
+run on **every** call. `dry_run.py` (front page, step 2) tells you which of these you have before
+anything is spent.
+
+At most 3 checks a turn and 200 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
+2,500 input tokens at the default history, so the daily limit is about half a million input tokens
+at most). Your cost depends on your model, your prices and how many of your
 calls your lessons are about.
 
 ## When it fails
 
 It fails open: on any error, a timeout, an unreadable answer, no database, no history or no lessons,
-the call runs and the log says why (`timeout`, `model_error`, `no_lessons`, and so on). A blocked call
+the call runs and the log says why (`timeout`, `model_error` with the error's class name,
+`no_lessons`, `gate_skip`, `turn_limit`, `day_limit`, `no_log`, and so on). A blocked call
 that the agent takes again unchanged in the same turn runs without a second check, so a block cannot
 loop.
 

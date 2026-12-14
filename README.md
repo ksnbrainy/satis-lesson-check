@@ -110,7 +110,9 @@ Keep or drop each: PYTHONPATH=/where/this/folder/is /full/path/to/python3.12 -m 
 
 That last line is a command you can paste as printed, from any folder (it names your Python and this
 folder in full). It shows each proposed lesson with your own message it was read from, and asks keep or
-drop. **A proposed lesson is given to no agent and checked on no call until you keep it.** If the
+drop. With six or more waiting it shows them in piles (said more than once; said once; said once long
+ago) and one answer decides a pile, such as `k` or `k except 3 7`; a lesson that holds a command, an
+address or a path is always asked about by itself. **A proposed lesson is given to no agent and checked on no call until you keep it.** If the
 lessons are not what you told your agent, that is the first thing we would like to hear.
 
 In the counts, the line to read is the one with "corrections": how many times you corrected the
@@ -131,8 +133,27 @@ what it would have done.
 
 1. Copy the folder `satis_lesson_check/` into your profile's plugins folder:
    `<hermes home>/plugins/satis_lesson_check/` (the default home is `~/.hermes`; a named profile's is
-   `~/.hermes/profiles/<name>/`). It needs Hermes Agent 0.21.6 or later.
-2. Turn it on, in observe mode, in that profile's `config.yaml`:
+   `~/.hermes/profiles/<name>/`). It needs Hermes Agent 0.21.6 or later (by its manifest and the
+   harness's source; not run there); tested on 0.23.6 (2026-12-14: a real tool call checked in
+   observe mode on a local model). A
+   copied folder needs nothing more: `hermes plugins adopt` is for a git clone and says "nothing
+   to adopt" here. Hermes 0.23 refuses a model with a context under 64K for its own agent loop
+   (the harness's rule; it matters with a small local model). The plugin declares no
+   capability and needs none ([`check.md`](check.md#capabilities-hermes-023-and-later)).
+2. See what it would do, before any model is asked. It needs Python 3.10 or later, the
+   one Hermes runs on; stock macOS `python3` is 3.9, where it stops with one line saying so:
+
+   ```sh
+   python3.12 <hermes home>/plugins/satis_lesson_check/dry_run.py --lessons-file /path/to/lessons.jsonl --tool terminal
+   ```
+
+   It prints counts only: how many lessons the check would carry, which tools would be checked, and
+   the size of one check's question. **A lesson file the counter wrote holds only proposed lessons
+   until you review them** (`review`, command 2 above prints the line): with 0 kept lessons the
+   check reads nothing and does nothing. The same holds for a file written before review existed:
+   its counted lessons are not read until you review them.
+3. Turn it on, in observe mode, in that profile's `config.yaml` (or `hermes plugins config
+   satis_lesson_check`, which lists the settings):
 
    ```yaml
    plugins:
@@ -147,13 +168,18 @@ what it would have done.
 
    `lessons_file` is the file from command 2 above (only the lessons you kept are read), or one you
    write yourself, a line a lesson: `{"text": "Ask before deleting any file outside the project folder.", "tool": ["terminal"]}`.
-3. Restart the agent. Settings are read once, when the plugin loads.
-4. Use the agent as usual for a few days, then read the page (command 3 with
+4. Restart the agent. Settings are read once, when the plugin loads. After your next tool call,
+   the last line of `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` says what happened:
+   `same` or `moved_observe` is a check that worked; `gate_skip` and `no_lessons` mean no model was
+   asked; `model_error` carries the error's class name ([`check.md`](check.md#when-it-fails)).
+5. Use the agent as usual for a few days, then read the page (command 3 with
    `--check-log <hermes home>/plugin-data/satis_lesson_check/checks.jsonl`). Switch `mode` to `block`
    only if what it would have stopped looks right to you.
 
-To stop it: `mode: off`, or remove it from `plugins.enabled`. Every setting, what a check costs
-(about $0.30 to $0.60 per 100 agent steps on our agent, at list prices read on 2026-12-12) and what
+To stop it: `mode: "off"` (keep the quotes, the safe spelling), or remove it from `plugins.enabled`. Every setting, what a check costs
+(about $0.30 to $0.60 per 100 agent steps on our agent, at list prices read on 2026-12-12; unless
+you set the auxiliary slot it is asked of your agent's own main model; at most 3 checks a turn and
+200 a day) and what
 happens when it fails (the call runs): [`check.md`](check.md).
 
 ## What it is based on, and what it cannot do

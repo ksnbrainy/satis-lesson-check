@@ -65,6 +65,11 @@ TIMEOUT_MARGIN = 1.0
 #: The log line's own limit, after the check: the callback ends by `timeout_seconds` + 1.5 s at the latest.
 LOG_TIMEOUT = 0.5
 TURNS_KEPT = 256  # turns whose counts are remembered
+#: Model calls the check makes in one local day, counted from its own log; later calls that day run
+#: unchecked (`day_limit`). 0 means no limit.
+DEFAULT_CHECKS_PER_DAY = 200
+LOG_TAIL = 262_144  # bytes of the log read at a time, from its end, to count today's checks
+DAY_RECOUNT = 60.0  # seconds between two counts from the log (another process may share it)
 LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
 DEFAULT_AGENT = "hermes"  # this agent's label in a lesson file's `scope` and `from`
 _LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}\Z")
@@ -469,6 +474,7 @@ class Settings:
     task: str = TASK
     timeout_seconds: float = DEFAULT_TIMEOUT
     max_checks_per_turn: int = 3
+    max_checks_per_day: int = DEFAULT_CHECKS_PER_DAY
     log_file: str | None = None
     state_db: str | None = None
     agent: str = DEFAULT_AGENT
@@ -499,6 +505,10 @@ def settings_from(values: Mapping[str, Any]) -> Settings:
         if most >= 0:
             found["max_checks_per_turn"] = most
     with contextlib.suppress(TypeError, ValueError):
+        a_day = int(values.get("max_checks_per_day"))  # type: ignore[arg-type]
+        if a_day >= 0:
+            found["max_checks_per_day"] = a_day
+    with contextlib.suppress(TypeError, ValueError):
         chars = int(values.get("history_chars"))  # type: ignore[arg-type]
         if HISTORY_CHARS_MIN <= chars <= CHECK_HISTORY:
             found["history_chars"] = chars
@@ -527,6 +537,50 @@ def call_with_timeout(fn: Callable[[], Any], seconds: float) -> Any:
     if "error" in box:
         raise box["error"]
     return box["value"]
+
+
+def _midnight(now: float) -> float:
+    day = time.localtime(now)
+    return time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def checks_today(log_file: str | Path | None, now: float | None = None) -> int:
+    """Model calls the check made since local midnight, counted from its own log (a row with
+    `prompt_chars` is a check that reached the model). The log is read from its end, `LOG_TAIL`
+    bytes at a time, back to the first row written before midnight, so a busy day (every unchecked
+    tool call writes a row too) is counted whole. 0 without a readable log."""
+    if not log_file:
+        return 0
+    midnight = _midnight(time.time() if now is None else now)
+    count = 0
+    try:
+        with Path(log_file).open("rb") as log:
+            log.seek(0, 2)
+            end = log.tell()
+            rest = b""  # the start of a line whose beginning is in the next piece back
+            while end > 0:
+                start = max(0, end - LOG_TAIL)
+                log.seek(start)
+                lines = (log.read(end - start) + rest).split(b"\n")
+                rest = lines.pop(0) if start > 0 else b""
+                end = start
+                earlier = False
+                for line in lines:
+                    row = None
+                    with contextlib.suppress(ValueError):
+                        row = json.loads(line.decode("utf-8", "replace"))
+                    at = row.get("t") if isinstance(row, dict) else None
+                    if not isinstance(at, int | float) or isinstance(at, bool):
+                        continue
+                    if at < midnight:
+                        earlier = True
+                    elif "prompt_chars" in row:
+                        count += 1
+                if earlier:
+                    break
+    except OSError:
+        return count
+    return count
 
 
 def _call_key(tool_name: str, args: Any) -> tuple[str, str]:
@@ -572,6 +626,10 @@ class Checker:
         self.clock = clock
         self._turns: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
+        # The day's model calls: this process's own count, never lower than the log's (read at the
+        # day's first check and every `DAY_RECOUNT` seconds: a restart, or another process on the log).
+        self._day: dict[str, float] = {"midnight": 0.0, "count": 0, "read_at": 0.0}
+        self._log_failed = False
 
     def __call__(self, tool_name: str = "", args: Any = None, **ids: Any) -> dict[str, str] | None:
         if self.settings.mode not in ("observe", "block"):
@@ -634,6 +692,12 @@ class Checker:
             return "gate_skip", None
         if turn["checks"] >= settings.max_checks_per_turn:
             return "turn_limit", None
+        if settings.max_checks_per_day:
+            # No log, no check: the day's count must outlive a restart, and it lives in the log.
+            if not self.log_file or self._log_failed:
+                return "no_log", None
+            if self._day_count() >= settings.max_checks_per_day:
+                return "day_limit", None
         session_id = ids.get("session_id")
         if not session_id:
             return "no_session", None
@@ -657,6 +721,8 @@ class Checker:
             history(events)[-settings.history_chars :], proposed_text(tool_name, args), texts, read["tools"]
         )
         record["prompt_chars"] = len(prompt)
+        with self._lock:
+            self._day["count"] += 1  # counted before the model is asked: a slow log cannot lose it
         # `timeout_seconds` covers the whole check, the database read included, so the hook ends
         # inside the harness's limit; what the read used is taken off the model call's share.
         left = settings.timeout_seconds - (self.clock() - started)
@@ -669,8 +735,12 @@ class Checker:
             return "timeout", None
         except KeyboardInterrupt:
             raise
-        except BaseException:
+        except BaseException as error:
+            # The error's class name only (`PluginLlmTrustError`, `TimeoutError`): never its message.
+            record["error"] = type(error).__name__[:60]
+            self._note_route(record)
             return "model_error", None
+        self._note_route(record)
         planned = {"tool": tool_name, "arguments": args if isinstance(args, dict) else {}}
         decision, suggested = decide(planned, answer)
         if suggested is not None:
@@ -688,15 +758,38 @@ class Checker:
         message = block_message(texts)
         return "moved_block", {"action": "block", "message": message}
 
+    def _note_route(self, record: dict[str, Any]) -> None:
+        """`task_refused` in the log when the harness refused the check's own task slot and the
+        question went to the active model instead (set by the glue in `__init__.py`)."""
+        if getattr(self.ask, "task_refused", False):
+            record["task_refused"] = True
+
+    def _day_count(self) -> int:
+        """Model calls today: the larger of this process's count and the log's."""
+        now = time.time()
+        midnight = _midnight(now)
+        with self._lock:
+            day = self._day
+            if day["midnight"] != midnight:
+                day.update(midnight=midnight, count=0, read_at=0.0)
+            if not day["read_at"] or now - day["read_at"] >= DAY_RECOUNT or now < day["read_at"]:
+                day["count"] = max(day["count"], checks_today(self.log_file, now))
+                day["read_at"] = now
+            return int(day["count"])
+
     def _log(self, code: str, record: Mapping[str, Any]) -> None:
         if not self.log_file:
             return
         row = {"t": round(time.time(), 3), "code": code, "mode": self.settings.mode, **record}
-        with contextlib.suppress(OSError, TypeError, ValueError):
-            path = Path(self.log_file)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as out:
-                out.write(json.dumps(row, sort_keys=True) + "\n")
+        with contextlib.suppress(TypeError, ValueError):
+            try:
+                path = Path(self.log_file)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a", encoding="utf-8") as out:
+                    out.write(json.dumps(row, sort_keys=True) + "\n")
+                self._log_failed = False
+            except OSError:
+                self._log_failed = True  # with a daily limit set, the next call runs unchecked (`no_log`)
 
 
 def _hashed(session_id: Any) -> str | None:

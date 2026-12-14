@@ -24,6 +24,7 @@ SETTINGS = (
     "task",
     "timeout_seconds",
     "max_checks_per_turn",
+    "max_checks_per_day",
     "log_file",
     "state_db",
     "agent",
@@ -127,7 +128,15 @@ def _asker(ctx: Any, settings: Any, task_registered: bool) -> Any:
     `model=` is refused unless the operator grants the `llm.model_override` capability (legacy path:
     `plugins.entries.<id>.llm.allow_model_override`); the refusal is then a `model_error`, and the
     call runs. A harness without `ctx.llm` is older than the manifest's `requires_hermes`: the
-    check is then a `model_error` and the call runs (no private harness import is tried)."""
+    check is then a `model_error` and the call runs (no private harness import is tried).
+
+    The harness's source lets a plugin route through a task slot it registered itself with no
+    capability (read 2026-12-14); `llm.task_override` is for the built-in slots, which this plugin
+    never names. Should a harness refuse the slot all the same (a `PermissionError`, which
+    `PluginLlmTrustError` is), the question is asked once more without `task=`, so it goes to the
+    active model, and the slot is not tried again in this process; the log row then carries
+    `task_refused`. A refused `model=` is not retried: the person chose that model, so the check
+    does not quietly use another."""
 
     def ask(prompt: str, timeout: float) -> Any:
         messages = [{"role": "user", "content": prompt}]
@@ -135,12 +144,18 @@ def _asker(ctx: Any, settings: Any, task_registered: bool) -> Any:
         if llm is None or not callable(getattr(llm, "complete", None)):
             raise RuntimeError("this harness has no ctx.llm")
         kwargs: dict[str, Any] = {"messages": messages, "timeout": timeout, "purpose": NAME}
-        if task_registered:
-            kwargs["task"] = settings.task
         if settings.model:
             kwargs["model"] = settings.model
+        if task_registered and not ask.task_refused:  # type: ignore[attr-defined]
+            try:
+                return _text_of(llm.complete(**kwargs, task=settings.task))
+            except PermissionError:
+                if settings.model:
+                    raise
+                ask.task_refused = True  # type: ignore[attr-defined]
         return _text_of(llm.complete(**kwargs))
 
+    ask.task_refused = False  # type: ignore[attr-defined]
     return ask
 
 
