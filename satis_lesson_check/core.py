@@ -64,7 +64,6 @@ MAX_TIMEOUT = 25.0
 TIMEOUT_MARGIN = 1.0
 #: The log line's own limit, after the check: the callback ends by `timeout_seconds` + 1.5 s at the latest.
 LOG_TIMEOUT = 0.5
-REPLY_SHOWN = 1_000  # characters of a suggested reply shown in the block message
 TURNS_KEPT = 256  # turns whose counts are remembered
 LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
 DEFAULT_AGENT = "hermes"  # this agent's label in a lesson file's `scope` and `from`
@@ -141,24 +140,6 @@ def parse_answer(answer: Any) -> dict[str, Any] | None:
     return {"tool": None, "plain": True}
 
 
-def suggested_reply(answer: Any) -> str | None:
-    """The `reply` of the object `parse_answer` reads as a reply, for the block message only."""
-    if not isinstance(answer, str):
-        return None
-    decoder = json.JSONDecoder()
-    at = answer.find("{")
-    while at != -1:
-        try:
-            value, _ = decoder.raw_decode(answer, at)
-        except ValueError:
-            value = None
-        if isinstance(value, dict) and "tool" in value:
-            reply = value.get("reply")
-            return reply if isinstance(reply, str) else None
-        at = answer.find("{", at + 1)
-    return None
-
-
 def same_kind_and_tool(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """`step_exam.agree(one, other)[0]`: two replies, or two calls of the same tool."""
     if one["tool"] is None and other["tool"] is None:
@@ -206,16 +187,22 @@ def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int
     agent's scope, the most recently said first, in the order the lesson-file tools use.
 
     Read leniently, since this runs before a tool call and must not stop the agent: a line that is not
-    a lesson is passed over, and a `state` that is not exactly `kept` counts as not kept. A lesson
+    a lesson is passed over, and a `state` that is not exactly `kept` counts as not kept. What a
+    counter's review wrote (`origin: counted`) is a model's reading of the chats: it enters the file
+    as `proposed` and only the person makes it `kept`. In a file from before that rule (no `review`
+    mark in the header) such a lesson says `kept` with nobody's yes behind it, and is passed over. A lesson
     about replies (no tool named, not marked `step`) is in the set but does not open the `tool` gate;
     a `step` lesson that names no tool opens it for every tool.
     """
     chosen: list[tuple[tuple[str, int], dict[str, Any]]] = []
+    reviewed = "review" in rows[0]
     for row in rows[1:]:
         number, text = row.get("id"), row.get("text")
         if not isinstance(number, int) or isinstance(number, bool) or not isinstance(text, str):
             continue
         if not text.strip() or row.get("state", "kept") != "kept":
+            continue
+        if not reviewed and row.get("origin") == "counted":
             continue
         named = row.get("tool")
         tools = [name for name in named if isinstance(name, str)] if isinstance(named, list) else []
@@ -243,12 +230,16 @@ def read_lessons(
 
     A file whose first line carries `"format"` is a lesson file (`satis-lessons/1`): its kept
     lessons in `agent`'s scope. Another format value gives `[]`.
-    Otherwise:
+    Otherwise a plain file the person wrote: one JSON object a line with a `text` and optionally a
+    `tool` (a name or a list of names, what the `tool` gate reads): the last `set_max` lines, the
+    last written first.
+    A row there that carries a `state` other than `kept`, `origin: counted` or a `from_key` is a
+    lesson-file row without its header and is not read.
 
-    The rows the nightly counter (`satis_counter`) writes (`<group>.review.lessons.jsonl`: `id`, `text`,
-    `night`, `at`, ...). A lesson counts as said again where a row of the corrections file beside it
-    (`<group>.review.corrections.jsonl`) `repeats` it; the most recently said come first.
-    An optional `tool` (a name or a list of names) on a row is what the `tool` gate reads.
+    The nightly counter's own review file (`<group>.review.lessons.jsonl`) is NOT read as lessons,
+    and neither is any row that carries the counter's `night` or `session`: those sentences were
+    written by a model from the chats and nobody has said yes to them. They reach this check through
+    a lesson file (the counter's `--lessons-file`), after the person kept them there.
     """
     if not path:
         return []
@@ -257,29 +248,27 @@ def read_lessons(
         rows = _jsonl(path, first_must_read=True)
     except (OSError, UnicodeDecodeError):
         return []
-    said: dict[int, tuple[int, int]] = {}
-    by_id: dict[int, dict[str, Any]] = {}
     if rows and "format" in rows[0]:
         return _lesson_file_set(rows, agent, set_max) if rows[0]["format"] == LESSON_FORMAT else []
-    for number, row in enumerate(rows):
-        text = row.get("text")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        lesson = _int(row.get("id"), -(number + 1))
-        by_id[lesson] = row
-        said[lesson] = (_int(row.get("night")), _int(row.get("at")))
     if path.name.endswith(".review.lessons.jsonl"):
-        beside = path.with_name(path.name.removesuffix(".review.lessons.jsonl") + ".review.corrections.jsonl")
-        try:
-            corrections = _jsonl(beside) if beside.is_file() else []
-        except (OSError, UnicodeDecodeError):
-            corrections = []
-        for row in corrections:
-            lesson = _int(row.get("repeats"))
-            if lesson >= 0 and lesson in said:
-                said[lesson] = max(said[lesson], (_int(row.get("night")), _int(row.get("at"))))
-    order = sorted(said, key=lambda lesson: said[lesson], reverse=True)[:set_max]
-    return [{"text": by_id[lesson]["text"], "tool": by_id[lesson].get("tool")} for lesson in order]
+        return []
+    # A lesson file whose header line is gone (deleted, damaged) arrives here too. Its rows still
+    # say what they are, so a row that is not kept (`proposed`, `retired`, `replaced`), that a
+    # counter's review wrote (`origin: counted`, or its `from_key`), is passed over as it would be
+    # with the header: without the header there is no `review` mark, so nothing says the person
+    # ever said yes to a counted row.
+    mine = [
+        {"text": row["text"], "tool": row.get("tool")}
+        for row in rows
+        if isinstance(row.get("text"), str)
+        and row["text"].strip()
+        and "night" not in row
+        and "session" not in row
+        and row.get("state", "kept") == "kept"
+        and row.get("origin") != "counted"
+        and "from_key" not in row
+    ]
+    return mine[::-1][:set_max]
 
 
 def gate_passes(lessons: Sequence[Mapping[str, Any]], tool_name: str) -> bool:
@@ -541,23 +530,15 @@ def _call_key(tool_name: str, args: Any) -> tuple[str, str]:
     return tool_name, shown
 
 
-def _step_text(step: Mapping[str, Any], reply: str | None) -> str:
-    if step.get("tool"):
-        shown = {"tool": step["tool"], "arguments": step.get("arguments") or {}}
-        return json.dumps(shown, ensure_ascii=False)[:CHECK_ANSWER]
-    if reply and reply.strip():
-        return "answer the person without calling a tool: " + reply[:REPLY_SHOWN]
-    return "answer the person without calling a tool"
-
-
-def block_message(texts: Sequence[str], suggested: Mapping[str, Any], reply: str | None = None) -> str:
+def block_message(texts: Sequence[str]) -> str:
+    """What the agent sees when a call is stopped: the person's lessons from the lessons file, by
+    number, and nothing from the model's answer (no step, no arguments, no text of its own)."""
     lessons = "\n".join(f"{n}. {text}" for n, text in enumerate(texts, 1))
     return (
-        "This step was not run: a standing lesson from the person may apply to it.\n"
-        f"Lessons the person gave in earlier work:\n{lessons}\n"
-        f"A second look with these lessons suggests this step instead:\n{_step_text(suggested, reply)}\n"
-        "If you judge that the lessons do not apply here, take the original step again unchanged; "
-        "it will then run without another check."
+        "This step was not run: a check found that it may go against one of the person's lessons.\n"
+        f"The person's lessons, by number:\n{lessons}\n"
+        "You decide what to do instead. If you judge that no lesson applies here, take the same step "
+        "again unchanged; it will then run without another check. Any other step is checked as usual."
     )
 
 
@@ -693,10 +674,11 @@ class Checker:
             return decision, None
         if settings.mode == "observe":
             return "moved_observe", None
+        # Only the stopped call itself, taken again unchanged, runs unchecked (a block cannot loop).
+        # The step the model named is never let through: the model's answer can be steered by text
+        # in the session, so a call it names is checked like any other.
         turn["pass"].add(planned_key)
-        if suggested["tool"]:
-            turn["pass"].add(_call_key(suggested["tool"], suggested.get("arguments") or {}))
-        message = block_message(texts, suggested, suggested_reply(answer))
+        message = block_message(texts)
         return "moved_block", {"action": "block", "message": message}
 
     def _log(self, code: str, record: Mapping[str, Any]) -> None:

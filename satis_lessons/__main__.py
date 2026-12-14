@@ -2,13 +2,17 @@
 
     python -m satis_lessons check FILE
     python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
+    python -m satis_lessons review FILE [--dir COUNTER_FOLDER] [--list | --keep ID ... --drop ID ...]
     python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
     python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
     python -m satis_lessons same FILE LATER_ID EARLIER_ID
 
 `check` prints every problem by line (never the lesson's text) and exits 1 when the file is not
 valid. `from-counter` brings a nightly counter's lessons and repeats into FILE (made when it is
-not there; never written over when it cannot be read) and prints counts. `block` prints the kept
+not there; never written over when it cannot be read) and prints counts; a lesson it adds is
+`proposed`, and no agent is given it until you keep it. `review` is where you do that: it shows
+each proposed lesson and asks keep or drop (`--list` only shows them; `--keep` and `--drop` take
+numbers and ask nothing). `block` prints the kept
 lessons as one plain block to paste into an agent's instructions. `crossing` asks once, through
 your own command, which of the lessons learned lately on one agent say what an earlier lesson of
 another agent says, and notes the pairs by number (without `--ask-command` it only counts what it
@@ -24,6 +28,7 @@ from datetime import date
 from pathlib import Path
 
 from . import crossing as x
+from . import review as r
 from . import store as s
 
 
@@ -37,6 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     bring.add_argument("--group", default="agent")  # the counter's own default
     bring.add_argument("--agent", required=True)
     bring.add_argument("--out", required=True)
+    review = commands.add_parser("review")
+    review.add_argument("file")
+    review.add_argument("--dir")
+    review.add_argument("--group", default="agent")
+    review.add_argument("--list", action="store_true")
+    review.add_argument("--keep", type=int, nargs="*", default=[])
+    review.add_argument("--drop", type=int, nargs="*", default=[])
     block = commands.add_parser("block")
     block.add_argument("file")
     block.add_argument("--agent")
@@ -79,8 +91,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"{changed['added']} lessons added, {changed['said_again']} repeats added, "
                 f"{changed['skipped']} left out (no text, no place in the record, or over "
                 f"{s.TEXT_MAX} characters); "
-                f"the file holds {changed['lessons']} ({changed['kept']} kept)"
+                f"the file holds {changed['lessons']} ({changed['kept']} kept, "
+                f"{changed['proposed']} proposed)"
             )
+            if changed.get("set_back"):
+                print(
+                    f"{changed['set_back']} lessons an earlier version had kept without asking you "
+                    "were set back to proposed"
+                )
+            if changed["proposed"]:
+                print(
+                    "no agent is given a proposed lesson; keep or drop each with "
+                    f"`python -m satis_lessons review {args.out}`"
+                )
             if changed["filled"]:
                 print(
                     f"{changed['filled']} of the counter's lessons carry no tool (an older counter); "
@@ -88,6 +111,28 @@ def main(argv: list[str] | None = None) -> int:
                 )
             if n := changed["warnings"]:
                 print(f"{n} warning{'' if n == 1 else 's'}: `check` says which lines")
+            return 0
+        if args.command == "review":
+            if args.list:
+                store = s.read(Path(args.file).expanduser())
+                s.set_back(store)
+                rows = r.waiting(store)
+                words = r.said_words(args.dir, args.group, rows)
+                for lesson in rows:
+                    print("\n".join(r.shown(lesson, words.get(lesson["id"]))))
+                print(f"{len(rows)} waiting for your decision")
+                return 0
+            if args.keep or args.drop:
+                print(r.summary(r.decide(args.file, args.keep, args.drop)))
+                return 0
+            if not (r.terminal() and r.terminal(sys.stdout)):
+                print(
+                    "satis_lessons review: not on a terminal, so nothing was asked. "
+                    "Use --list, or --keep and --drop with numbers.",
+                    file=sys.stderr,
+                )
+                return 2
+            print(r.summary(r.run(args.file, args.dir, args.group)))
             return 0
         if args.command == "crossing":
             try:

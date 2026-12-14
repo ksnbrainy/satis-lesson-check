@@ -42,7 +42,7 @@ Python).
 | `from_key` | no | What that agent's counter knows it by: a short string without spaces, set by the importing tool, opaque to everyone else. Not the counter's number, which moves. | |
 | `said_again` | no | A list of `{"on": day, "agent": label, "n": how often that day}`: each time the person had to say it again. `agent` and `n` are optional (`n` is 1). | `[]` |
 | `scope` | no | `"all"`, or a list of agent labels the lesson is for. | `all` for a `reply` lesson; the `from` agent alone for a `step` lesson that has one |
-| `state` | no | `"kept"`, `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
+| `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
 | `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it). | `written` |
 
 A **label** is 1 to 32 characters: lower-case letters, digits, `.`, `_`, `-`, starting with a
@@ -75,6 +75,15 @@ agent with no pause over four hours. The nightly counter reviews the chats one s
    conversation it came from. The checker warns on an e-mail address or a home folder's path in
    `text`; it cannot know more than that, so the person reads their own file.
 6. **Logs and reports say counts, lines and field names, never `text`.**
+7. **Nothing a model wrote is given to an agent without the person's yes.** A lesson a tool reads
+   from an agent's history (`origin: counted`) is a model's reading, and that history can hold
+   text nobody meant as a correction: a pasted page, a tool's output. Such a lesson enters as
+   `"state": "proposed"`. Only the person makes it `kept`, with `review` or by hand; a reader
+   gives an agent `kept` lessons only. The header key `"review": 1` says the file was written
+   under this rule. In a file without it, a `counted` lesson that says `kept` (or has no
+   `state`) was kept by an earlier tool and not by the person: a reader passes it over, and the
+   next importing run sets it to `proposed` and writes the key. This is the one case where a
+   tool changes `state` on its own.
 
 ## What `said_again` is and is not
 
@@ -149,6 +158,11 @@ python -m satis_lessons same FILE LATER_ID EARLIER_ID
     under the same agent label.
   - A file written by the first draft (a header with `imported` and no `seen`) is refused with a
     line saying so; no such file exists outside our tests.
+- `review FILE [--dir COUNTER_FOLDER]` is the person's yes or no: it shows each proposed lesson,
+  how often it was said and (with `--dir`) the person's own message it was read from, and asks
+  keep or drop. `--list` only shows them; `--keep ID ... --drop ID ...` asks nothing. Keep sets
+  `kept`, drop sets `retired`. It needs a terminal to ask, calls no model, and prints the text
+  only there.
 - `block` prints the block, or writes it with `--out` (outside any repository).
 - `crossing` and `same`: see "The same lesson on two agents" below.
 

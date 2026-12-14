@@ -31,11 +31,15 @@ FAMILY = "satis-lessons/"
 TEXT_MAX = 300
 KINDS = ("reply", "step")
 ORIGINS = ("counted", "reported", "written")
-BLOCK_TITLE = "# Standing lessons"
+BLOCK_TITLE = "# Lessons the person approved"
 BLOCK_LEAD = (
-    "Corrections the person gave in earlier work, most recently said first. "
+    "Each was read and approved by the person, most recently said first. "
     "They hold unless the person says otherwise in this conversation."
 )
+#: The header's mark that this file was written since a counter's lesson enters as `proposed`. In a
+#: file without it, a counter's lesson that says `kept` was put there by a model's reading and by
+#: nobody's yes: no reader gives it to an agent (`approved`), and the next write sets it back.
+REVIEW_MARK = "review"
 _LABEL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _KEY = re.compile(r"^[!-~]{1,64}$")
@@ -144,8 +148,8 @@ def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
         error("`scope` is `all` or a list of agent labels")
     state = row.get("state", "kept")
     replaced = isinstance(state, dict) and _is_int(state.get("replaced_by"))
-    if state not in ("kept", "retired") and not replaced:
-        error('`state` is `kept`, `retired` or {"replaced_by": id}')
+    if state not in ("kept", "proposed", "retired") and not replaced:
+        error('`state` is `kept`, `proposed`, `retired` or {"replaced_by": id}')
     if "origin" in row and row["origin"] not in ORIGINS:
         error("`origin` is `counted`, `reported` or `written`")
     return found
@@ -284,6 +288,38 @@ def kept(lesson: Mapping[str, Any]) -> bool:
     return lesson.get("state", "kept") == "kept"
 
 
+def proposed(lesson: Mapping[str, Any]) -> bool:
+    return lesson.get("state") == "proposed"
+
+
+def approved(store: Store, lesson: Mapping[str, Any]) -> bool:
+    """Whether an agent may be given this lesson: `kept`, and kept by the person.
+
+    What a counter's review writes is a model's reading of the chats, and a chat can hold text
+    nobody meant as a correction (a pasted page, a tool's output). So a counter's lesson enters
+    as `proposed` and only the person makes it `kept` (`review`, or an edit by hand). A file from
+    before that rule (no `review` mark in its header) holds counter lessons that say `kept` with
+    nobody's yes behind them: those are not given.
+    """
+    if not kept(lesson):
+        return False
+    return REVIEW_MARK in store.header or lesson.get("origin") != "counted"
+
+
+def set_back(store: Store) -> int:
+    """A file from before the rule above, made safe: its counter lessons that say `kept` become
+    `proposed` and the header gets the mark. How many were set back; 0 for a file with the mark."""
+    if REVIEW_MARK in store.header:
+        return 0
+    changed = 0
+    for lesson in store.lessons:
+        if lesson.get("origin") == "counted" and kept(lesson):
+            lesson["state"] = "proposed"
+            changed += 1
+    store.header = dict(store.header) | {REVIEW_MARK: 1}
+    return changed
+
+
 def last_said(lesson: Mapping[str, Any]) -> str:
     """The latest day the person said it (first or again); `` when the file has no date for it."""
     days = [entry["on"] for entry in lesson.get("said_again", [])]
@@ -295,14 +331,14 @@ def last_said(lesson: Mapping[str, Any]) -> str:
 def select(
     store: Store, agent: str | None = None, tool: str | None = None, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """The lessons an agent should have: kept, in its scope, most recently said first.
+    """The lessons an agent should have: approved (`approved`), in its scope, most recently said first.
 
-    `agent=None` leaves scope out (every kept lesson). With `tool`, a lesson that names tools is
+    `agent=None` leaves scope out (every approved lesson). With `tool`, a lesson that names tools is
     given only when it names this one; a lesson that names none is always given.
     """
     chosen = []
     for lesson in store.lessons:
-        if not kept(lesson):
+        if not approved(store, lesson):
             continue
         scope = scope_of(lesson)
         if agent is not None and scope != "all" and agent not in scope:
@@ -439,8 +475,10 @@ def from_counter(
 ) -> tuple[Store, dict[str, int]]:
     """The counter's lessons and repeats brought into the store: (the store, what changed).
 
-    A counter lesson the store has not seen gets the next id, `origin: counted`, `from: agent`
-    and its key (`counter_key`) as `from_key`. One the store already holds keeps everything a
+    A counter lesson the store has not seen gets the next id, `origin: counted`, `from: agent`,
+    its key (`counter_key`) as `from_key`, and `state: proposed`: it is a model's reading, and no
+    agent is given it until the person keeps it. A file from before that rule is set back first
+    (`set_back`; `changed["set_back"]` says how many). One the store already holds keeps everything a
     person can edit. One the store has seen and no longer holds was deleted by the person and
     stays deleted. Repeats are counted once, from the nights that started after the last one
     already counted for this agent and group (the latest night that gave a correction: a night
@@ -450,7 +488,7 @@ def from_counter(
     if not _is_label(agent):
         raise LessonsError("the agent's label: lower-case letters, digits, `.`, `_`, `-`; at most 32")
     if store is None:
-        store = Store(header={"format": FORMAT})
+        store = Store(header={"format": FORMAT, REVIEW_MARK: 1})
     if agent in store.header.get("imported", {}) and agent not in store.header.get("seen", {}):
         raise LessonsError(
             "this file was written by an earlier draft that knew a counter's lessons by number; "
@@ -469,6 +507,8 @@ def from_counter(
     mine = {row["from_key"]: row for row in store.lessons if row.get("from") == agent and "from_key" in row}
     next_id = max([store.header.get("next_id", 1), *(row["id"] + 1 for row in store.lessons)])
     changed = {"added": 0, "said_again": 0, "skipped": 0}
+    if was_kept := set_back(store):
+        changed["set_back"] = was_kept
 
     key_of: dict[int, str] = {}  # this run's counter number -> key
     for row in sorted(lessons, key=lambda r: r.get("id") if _is_int(r.get("id")) else 0):
@@ -497,7 +537,7 @@ def from_counter(
         night = row.get("night")
         if _is_int(night) and (day := _day(start_of.get(night))):
             lesson["learned"] = day
-        lesson |= {"from": agent, "from_key": key, "state": "kept", "origin": "counted"}
+        lesson |= {"from": agent, "from_key": key, "state": "proposed", "origin": "counted"}
         store.lessons.append(lesson)
         mine[key] = lesson
         next_id += 1
@@ -615,7 +655,13 @@ def bring(folder: str | Path, group: str, agent: str, out: str | Path) -> dict[s
     write(out, store)
     _, problems = check_text(out.read_text(encoding="utf-8"))
     c = counts(store)
-    return changed | {"lessons": c["lessons"], "kept": c["kept"], "filled": filled, "warnings": len(problems)}
+    return changed | {
+        "lessons": c["lessons"],
+        "kept": c["kept"],
+        "proposed": c["proposed"],
+        "filled": filled,
+        "warnings": len(problems),
+    }
 
 
 def read_rows(path: Path) -> list[dict[str, Any]]:
@@ -644,7 +690,8 @@ def counts(store: Store) -> dict[str, Any]:
             agents.add(lesson["from"])
     return {
         "lessons": len(store.lessons),
-        "kept": sum(1 for lesson in store.lessons if kept(lesson)),
+        "kept": sum(1 for lesson in store.lessons if approved(store, lesson)),
+        "proposed": sum(1 for lesson in store.lessons if proposed(lesson)),
         "reply": by_kind["reply"],
         "step": by_kind["step"],
         "said_again": sum(e.get("n", 1) for lesson in store.lessons for e in lesson.get("said_again", [])),

@@ -16,8 +16,9 @@ the counter use) and nothing else of yours:
   many older lessons had no room). Nothing is printed when you have no lesson for this agent.
 - **`pre-tool`** gives a planned tool call a second look against the lessons. Watch-only by
   default: it prints nothing and the call goes on; one line goes to its log. With
-  `--mode block` a call the second look would replace is stopped once, with the lessons and
-  the suggested step as the reason the model sees; the same step taken again runs unchecked.
+  `--mode block` a call the second look would replace is stopped once, with the lessons by
+  number as the reason the model sees (nothing from the check's answer); the same step taken
+  again unchanged runs unchecked, any other step is checked as usual.
 
 ## What it does not do (read before turning anything on)
 
@@ -39,11 +40,12 @@ the counter use) and nothing else of yours:
   lesson (one naming this tool, or none).
 - **Every fault lets the call go on**: a missing or damaged lesson file, input that is not
   JSON, an ask command that fails, is slow or prints nothing, a mistyped option, a Python
-  older than 3.12. Nothing is printed on standard output in any of these cases. Two of them
-  write one line to standard error, which the agent shows only in its debug view: a Python that
-  is too old, and (at a session's start) a lesson file that cannot be read as `satis-lessons/1`,
-  for example one without its first line. `python -m satis_lessons check FILE` says what is
-  wrong with a file.
+  older than 3.12. No lesson is placed in any of these cases. A lesson file that cannot be read
+  as `satis-lessons/1` at a session's start (a missing file, one without its first line, or the
+  counter's own working file `review/...review.lessons.jsonl`, which is never a lesson file) is
+  said in the session itself: one line, "no lessons placed", shown to you and not to the agent.
+  `python -m satis_lessons check FILE` says what is wrong with the file. A Python that is too
+  old writes one line to standard error, which the agent shows only in its debug view.
 
 ## Install as a plugin (the short way; watch-only)
 
@@ -54,10 +56,10 @@ section are the way that has been tried longer.
 
 This folder is also a Claude Code plugin (`satis-lessons`) and its own marketplace (`satis`), so
 the two hooks can be installed without editing a settings file. From the project you want them
-in, with the two names in this repository's address in place of `OWNER/REPOSITORY`:
+in:
 
 ```sh
-claude plugin marketplace add --scope local OWNER/REPOSITORY
+claude plugin marketplace add --scope local satis-research/satis-lesson-check
 claude plugin install satis-lessons@satis --scope local
 echo '{"lessons_file": "/your/folder/lessons.jsonl"}' | claude plugin configure satis-lessons@satis --values-stdin
 ```
@@ -103,8 +105,11 @@ stays: an empty `"pluginConfigs": {}` in the user settings; the project's
 `.claude/settings.local.json` with two empty entries (delete the file if it was made for
 this); the cached copy of the folder, which Claude Code clears later by itself.
 
-**If no block arrives:** was the third command run (`claude plugin list` shows the plugin; the
-hook says "no lesson file is set" only in the debug view)? Then `/plugin`, the "Errors" tab;
+**If no block arrives:** a lesson file that cannot be read is said in the session ("no lessons
+placed"); a file with no kept lesson places nothing and says nothing (`python -m satis_lessons
+review FILE --list` shows what waits for your yes). Was the third command run (`claude plugin
+list` shows the plugin; the hook says "no lesson file is set" only in the debug view)? Then
+`/plugin`, the "Errors" tab;
 then the hook by hand:
 `echo '{}' | CLAUDE_PLUGIN_OPTION_LESSONS_FILE=/your/folder/lessons.jsonl python3 /path/to/this/folder/hooks/satis_hook.py session-start`
 prints the block, or one line that says why not.

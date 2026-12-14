@@ -372,11 +372,13 @@ def _lesson_file(
             return "not known"
         if key in mine:
             said = mine[key].get("state", "kept")
+            if said == "kept" and not lessons.approved(held, mine[key]):
+                return "proposed"  # kept by an earlier version, not by the person
             return said if isinstance(said, str) else "replaced"
         return "deleted" if key in seen else "not yet"
 
     rows = {row.get("id"): row for row in _rows(folder / "review" / f"{group}.review.lessons.jsonl")}
-    again = dict.fromkeys(("kept", "retired", "replaced", "deleted", "not yet", "not known"), 0)
+    again = dict.fromkeys(("kept", "proposed", "retired", "replaced", "deleted", "not yet", "not known"), 0)
     came_back, texts = [], {}
     for number, times in review["came_back"]:
         row = rows.get(number)
@@ -391,7 +393,9 @@ def _lesson_file(
         "read": True,
         "agent": agent,
         "lessons": len(held.lessons),
-        "kept": sum(1 for s in states if s == "kept"),
+        "kept": sum(1 for row in held.lessons if lessons.approved(held, row)),
+        "proposed": sum(1 for row in held.lessons if row.get("state", "kept") in ("kept", "proposed"))
+        - sum(1 for row in held.lessons if lessons.approved(held, row)),
         "retired": sum(1 for s in states if s == "retired"),
         "replaced": sum(1 for s in states if not isinstance(s, str)),
         "by_hand": sum(1 for row in held.lessons if row.get("origin", "written") == "written"),
@@ -760,10 +764,16 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
         f"replaced by another: {own['replaced']}; typed in by hand: {own['by_hand']}",
         f"  kept lessons this agent is given: {own['for_agent']}",
     ]
+    if own.get("proposed"):
+        lines.append(
+            f"  proposed by the counter and given to no agent until you keep them: {own['proposed']} "
+            "(`python -m satis_lessons review FILE`)"
+        )
     if total:
         rest = [
             f"{again[state]} on {words}"
             for state, words in (
+                ("proposed", "lessons waiting for your yes"),
                 ("retired", "lessons you retired"),
                 ("replaced", "lessons you replaced"),
                 ("deleted", "lessons no longer in the file"),

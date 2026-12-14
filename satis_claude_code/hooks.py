@@ -106,18 +106,21 @@ def about_text(about_file: str, agent: str, room: int) -> tuple[str, int, int]:
 
 def session_start(args: argparse.Namespace) -> int:
     hook = _input()
+    fault = ""
     try:
         text = start_text(args.lessons_file, args.agent, args.max_chars) if args.lessons_file else ""
     except KeyboardInterrupt:
         raise
     except BaseException:
         # A fault in the lesson file does not cost the session the about block, and it is said in
-        # one line (never a lesson's text): the agent shows it only in its debug view; a person who
-        # runs the command by hand sees why no block came.
-        sys.stderr.write(
+        # one line (never a lesson's text), twice: on standard error, for a person who runs the
+        # command by hand (the agent shows that only in its debug view), and as the hook's
+        # `systemMessage`, which the agent shows to the person in the session itself.
+        fault = (
             "satis_claude_code: no lessons placed: the lesson file could not be read as "
-            "`satis-lessons/1` (try: python -m satis_lessons check FILE)\n"
+            "`satis-lessons/1` (try: python -m satis_lessons check FILE)"
         )
+        sys.stderr.write(fault + "\n")
         text = ""
     if text:
         sys.stdout.write(text)
@@ -127,8 +130,17 @@ def session_start(args: argparse.Namespace) -> int:
         # gets what is left under the agent's cap, whole entries only.
         room = min(args.max_chars, START_CAP - 100) - len(text) - 1
         block, entries, left = about_text(args.about_file, args.agent, room)
-        if block:
+        if block and not fault:
             sys.stdout.write(("\n" if text else "") + block)
+    else:
+        block = ""
+    if fault:
+        # One JSON object and nothing else on standard output: the agent reads it as the hook's
+        # answer, shows `systemMessage` to the person, and places the about block as before.
+        answer: dict[str, Any] = {"systemMessage": fault}
+        if block:
+            answer["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": block}
+        sys.stdout.write(json.dumps(answer))
     sys.stdout.flush()
     if args.dir:  # after the block is out: the log can never cost the session its lessons
         placed, other = _placed(text, args.lessons_file, args.agent) if text else (0, 0)
@@ -245,12 +257,10 @@ def check(
         return decision, None
     if args.mode != "block":
         return "moved_observe", None
+    # Only the stopped call, taken again unchanged, runs unchecked; a step the model named does not.
     with state.turn(turn_key) as turn:
-        passes = {planned_key}
-        if suggested["tool"]:
-            passes.add(_hash(*core._call_key(suggested["tool"], suggested.get("arguments") or {})))
-        turn["pass"] = sorted(set(turn["pass"]) | passes)
-    return "moved_block", core.block_message(texts, suggested, core.suggested_reply(answer))
+        turn["pass"] = sorted(set(turn["pass"]) | {planned_key})
+    return "moved_block", core.block_message(texts)
 
 
 def _log(folder: str | None, row: dict[str, Any], name: str = "checks.jsonl") -> None:

@@ -21,6 +21,11 @@ an answer or finds nothing to ask). The first run labels the latest
 `--first-sessions` sessions (default 10); later runs only sessions that started after them.
 Sessions whose `source` or `created_source` is `cron`, `oneshot`, `subagent` or `kanban` are left out.
 
+With `--ask-command "CMD ..."` the asks go through the person's own command instead (a model on
+their machine, say): the instructions and the question on its standard input, the answer its
+standard output; no shell, the same caps, tokens estimated from the characters sent. `--body-max`
+lowers how much of one night an ask holds, for a small context window.
+
 With `--lessons-file FILE` the lessons and repeats are also brought into a lesson file
 (`satis-lessons/1`, the page `lesson-format.md`) after each night: a file the person may edit,
 where a lesson stays until they retire or delete it. One line of counts in the log; a file that
@@ -35,6 +40,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -69,6 +75,10 @@ class Counter:
         self.db = Path(args.state_db).expanduser()
         self.claude = args.claude
         self.model = args.model
+        #: The person's own command to ask with (`--ask-command`): the question on its standard
+        #: input, the answer on its standard output. With it the `claude` command is never run.
+        self.ask_command = getattr(args, "ask_command", None)
+        self.body_max = getattr(args, "body_max", None) or BODY_MAX
         self.group = args.group
         self.first_sessions = args.first_sessions
         self.log_path = self.c / "counts.log"
@@ -121,13 +131,47 @@ class Counter:
             return
         self.log(
             f"lessons file: {got['added']} lessons added, {got['said_again']} repeats added, "
-            f"{got['skipped']} left out; it holds {got['lessons']} ({got['kept']} kept)"
+            f"{got['skipped']} left out; it holds {got['lessons']} ({got['kept']} kept, "
+            f"{got.get('proposed', 0)} proposed and given to no agent until reviewed)"
             + (
                 f"; {got['warnings']} lines draw a warning (`python -m satis_lessons check` says which)"
                 if got["warnings"]
                 else ""
             )
         )
+
+    def proposed_lines(self, most: int = 10) -> list[str]:
+        """For a person at a terminal, after a run: what the counter proposes as lessons, in the
+        review's words, with how often the person said each, and how to keep or drop them. Printed
+        only; never written to the log. `[]` without `--lessons-file` or with nothing waiting."""
+        if not self.lessons_file:
+            return []
+        try:
+            from satis_lessons import review, store
+
+            held = store.read(Path(self.lessons_file).expanduser())
+            rows = review.waiting(held)
+        except Exception:
+            return []
+        if not rows:
+            return []
+        lines = [
+            "",
+            f"From your chats the counter proposes {len(rows)} lesson{'' if len(rows) == 1 else 's'} "
+            "(a model's reading; no agent is given one until you keep it):",
+        ]
+        for lesson in rows[:most]:
+            n = review.times_said(lesson)
+            lines.append(
+                f"  you told your agent {n} time{'' if n == 1 else 's'}: {review.printable(lesson['text'])}"
+            )
+        if len(rows) > most:
+            lines.append(f"  (and {len(rows) - most} more)")
+        lines.append(
+            f"Keep or drop each: {review.command()} review {self.lessons_file} --dir {self.c}"
+            + ("" if self.group == "agent" else f" --group {self.group}")
+        )
+        return lines
 
     # -- (2) sessions and import -------------------------------------------------------------
 
@@ -299,7 +343,7 @@ class Counter:
             apart_from = step_exam.read_jsonl(self.began) if self.began.exists() else None
             state = review_exam.advance(
                 self.group, sessions, answers, set_max=100, as_of=time.time(), names="stable",
-                body_max=BODY_MAX,
+                body_max=self.body_max,
             )  # fmt: skip
             long = [night["left_out"] for night in state["nights"] if night.get("left_out")]
             self.cut = (len(long), sum(long))
@@ -351,6 +395,8 @@ class Counter:
 
     def call(self, case: str, prompt: str, tag: str) -> tuple[str | None, dict]:
         """One fresh call; usage (numbers only) to usage.jsonl. Returns the answer or None."""
+        if self.ask_command:
+            return self.call_own(case, prompt, tag)
         t0 = time.time()
         p = None
         try:
@@ -381,6 +427,33 @@ class Counter:
         if not err and stop in (None, "end_turn") and d.get("result"):
             return d["result"], rec
         return None, rec
+
+    def call_own(self, case: str, prompt: str, tag: str) -> tuple[str | None, dict]:
+        """One call through the person's own command (`--ask-command`): the fixed instructions and
+        the question on its standard input, the answer its standard output, as plain text. The
+        command says nothing of tokens, so the usage line holds an estimate from the characters
+        sent (`est`), which is what the weekly cap then counts."""
+        t0 = time.time()
+        p, out, exc = None, "", None
+        try:
+            p = subprocess.run(  # noqa: S603 - the person's own command, split here, no shell
+                shlex.split(self.ask_command), input=f"{SYS}\n\n{prompt}", capture_output=True,
+                text=True, cwd=self.empty, timeout=1800,
+            )  # fmt: skip
+            out = p.stdout.strip()
+        except (OSError, ValueError, subprocess.SubprocessError) as ex:  # quiet: counted, not printed
+            exc = type(ex).__name__
+        err = exc is not None or p is None or p.returncode != 0
+        rec = {
+            "t": round(t0), "case": case, "tag": tag, "answered_models": [], "own": True, "est": True,
+            "prompt_chars": len(prompt), "secs": round(time.time() - t0),
+            "inp": round((len(SYS) + 2 + len(prompt)) / CHARS_PER_TOKEN), "cread": 0, "cwrite": 0,
+            "out": round(len(out) / CHARS_PER_TOKEN), "cost": None, "err": err, "stop": None,
+            "exc": exc, "rc": (p.returncode if p is not None else None),
+        }  # fmt: skip
+        with open(self.usage, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        return (out if not err and out else None), rec
 
     def send(self, case: str, prompt: str, tag: str, state: dict, max_calls: int, max_chars: int):
         """Check the caps, then one call, sent once more if it fails or returns nothing.
@@ -483,6 +556,9 @@ class Counter:
         # (2) import (read-only database), new sessions labelled
         try:
             added = self.add_new_sessions()
+        except FileNotFoundError:
+            self.log(f"no agent database at {self.db}: give its path with --state-db (nothing was read)")
+            return
         except Exception as ex:
             self.log(f"import failed ({type(ex).__name__} while listing sessions)")
             return
@@ -558,9 +634,9 @@ class Counter:
                 f.write("  " + line + "\n")
             if self.cut[0]:
                 f.write(
-                    f"  {self.cut[0]} nights are longer than {BODY_MAX:,} characters and are read as their "
-                    f"beginning and their end; {self.cut[1]:,} events in the middle of them are not read, "
-                    "so a correction there is not counted.\n"
+                    f"  {self.cut[0]} nights are longer than {self.body_max:,} characters and are read as "
+                    f"their beginning and their end; {self.cut[1]:,} events in the middle of them are not "
+                    "read, so a correction there is not counted.\n"
                 )
             if changed:
                 f.write(
@@ -591,6 +667,16 @@ BY_HAND = "try `claude -p hello` by hand"
 
 def why(rec: dict) -> str:
     """Why a call gave no answer, from its usage line: fixed words and numbers only."""
+    if rec.get("own"):
+        if rec.get("exc") == "FileNotFoundError":
+            return "the command given with --ask-command was not found; give its full path"
+        if rec.get("exc") == "TimeoutExpired":
+            return "no answer within 30 minutes"
+        if rec.get("exc"):
+            return f"the command given with --ask-command could not be run ({rec['exc']})"
+        if rec.get("err"):
+            return f"the command given with --ask-command ended with exit {rec.get('rc')}; try it by hand"
+        return "the answer was empty"
     if rec.get("exc") == "FileNotFoundError":
         return "the `claude` command was not found; give its full path with --claude"
     if rec.get("exc") == "TimeoutExpired":
@@ -620,6 +706,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--state-db", default="~/.hermes/state.db", help="the agent's database, read only")
     p.add_argument("--claude", default="claude", help="the `claude` command")
     p.add_argument("--model", default="claude-opus-5-5", help="the model that reads")
+    p.add_argument(
+        "--ask-command", metavar="CMD",
+        help="ask through a command of your own instead of `claude` (a local model, say): it gets the "
+        "question on its standard input and prints the answer; split here, run without a shell",
+    )  # fmt: skip
+    p.add_argument(
+        "--body-max", type=int, metavar="CHARS",
+        help=f"the most characters of one working stretch an ask holds (default {BODY_MAX:,}); a longer "
+        "one is read as its beginning and its end. Lower it for a model with a small context window",
+    )  # fmt: skip
     p.add_argument("--group", default="agent", help="a name for this agent (letters, digits, `-`, `_`)")
     p.add_argument(
         "--first-sessions", type=int, default=10, help="on the first run, how many of the latest sessions"
@@ -651,6 +747,12 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.body_max is not None and not 2_000 <= args.body_max <= BODY_MAX:
+        print(f"satis_counter: --body-max must be between 2,000 and {BODY_MAX:,}", file=sys.stderr)
+        return 2
+    if args.ask_command is not None and not args.ask_command.strip():
+        print("satis_counter: --ask-command is empty", file=sys.stderr)
+        return 2
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.group) or args.first_sessions < 1:
         print(
             "satis_counter: --group is letters, digits, `-`, `_`; --first-sessions 1 or more",
@@ -677,10 +779,30 @@ def main(argv: list[str] | None = None) -> int:
             print(f"satis_counter: not counted ({type(ex).__name__})")
             return 2
         return 0
+    logged = 0
+    with contextlib.suppress(OSError):
+        logged = counter.log_path.stat().st_size
     try:
         counter.c.mkdir(mode=0o700, parents=True, exist_ok=True)
         counter.run()
     except Exception as ex:
         with contextlib.suppress(Exception):  # the log itself may be what failed
             counter.log(f"failed: {type(ex).__name__}")
+    if _on_terminal():
+        # A person ran it by hand: say what this run wrote to the log (cron stays silent), then
+        # what it proposes. A first run must not end without a word.
+        with contextlib.suppress(Exception):
+            with open(counter.log_path, encoding="utf-8", errors="replace") as f:
+                f.seek(logged)
+                said = f.read().rstrip()
+            print(said or f"satis_counter: nothing written to {counter.log_path} by this run")
+            for line in counter.proposed_lines():
+                print(line)
     return 0
+
+
+def _on_terminal() -> bool:
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False

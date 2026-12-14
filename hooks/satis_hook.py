@@ -9,8 +9,9 @@ this file starts itself again, once, with the Python you named or the first of `
 `python3.13`, `python3.12` on the PATH. Watch-only, always: no `--mode`, no ask command. For those,
 use the settings on the page `claude-code.md` instead of the plugin.
 
-Every fault ends with exit 0 and nothing on standard output, so the session goes on; one line on
-standard error says why (the agent shows it only in its debug view).
+Every fault ends with exit 0 and no lesson placed, so the session goes on; one line on standard
+error says why (the agent shows it only in its debug view). A lesson file that cannot be read is
+also said in the session itself, as the hook's `systemMessage`.
 """
 
 import os
