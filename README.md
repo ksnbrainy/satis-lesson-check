@@ -9,6 +9,13 @@ decides again.
 Status: **an early release for testers.** It is off until you turn it on, and we ask you to start in
 `observe` mode, which only logs what it would have done.
 
+**You use Claude Code and not Hermes?** The plugin above is for Hermes; the rest works for you. The
+sample page is command 1 below. The counter reads Claude Code's own stored sessions:
+[Counting a second agent: Claude Code](#counting-a-second-agent-claude-code-early). Two watch-only
+hooks give Claude Code your lesson file; they install as a plugin in three commands:
+[`claude-code.md`](claude-code.md). All of it is early: the hooks and the plugin install were each
+tried once, by us.
+
 ## Try it in five minutes (watch-only)
 
 The smallest way in is the counter alone. It changes nothing on your agent and needs no plugin: it
