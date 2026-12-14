@@ -21,7 +21,8 @@ folder up (the repository's front page).
 - **Sends:** no connection of its own. One model call for each checked tool call, through Hermes's
   own model access (`ctx.llm`), so it goes to the model provider your profile already uses (or the
   auxiliary slot you set). The call carries the end of the current session (4,000 characters unless
-  you change `history_chars`), the planned call cut at 2,000 characters, and at most 12 lessons.
+  you change `history_chars`), the planned call cut at 2,000 characters, and at most 12 lessons (from a lesson file, lessons
+  about tool calls first, then lessons about replies in the places left).
 - **Reads outside its own data:** the session database `<hermes home>/state.db`, opened read-only,
   for the current session's messages; and the lessons file whose path you set.
 - **Writes:** one log, `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl`: codes, counts,

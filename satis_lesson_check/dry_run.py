@@ -1,10 +1,12 @@
 """What the lesson check would do with your lesson file, without Hermes and without a model.
 
-    python3 dry_run.py --lessons-file FILE [--tool terminal] [--gate tool] [--agent hermes]
+    python3 dry_run.py --lessons-file FILE [--tool terminal] [--gate tool] [--checks-per-day 200]
+                       [--agent hermes]
 
 Reads the lesson file the way the plugin does and prints counts: how many lessons the check would
 carry, which tools would be checked, and the size of the question one check would send for a made-up
 call. No model call, no connection, nothing written, no lesson text printed. Standard library only.
+It does not read Hermes's `config.yaml`: the gate and the daily limit are the ones given here.
 """
 
 from __future__ import annotations
@@ -38,9 +40,20 @@ def _core() -> Any:
     return module
 
 
-def report(lessons_file: str, tool: str, gate: str, agent: str, history_chars: int) -> tuple[int, list[str]]:
-    """`(exit code, lines)`: 0 when a call of `tool` would be checked, 1 when it would not."""
+def report(
+    lessons_file: str,
+    tool: str,
+    gate: str,
+    agent: str,
+    history_chars: int,
+    checks_per_day: int | None = None,
+    given: tuple[str, ...] = (),
+) -> tuple[int, list[str]]:
+    """`(exit code, lines)`: 0 when a call of `tool` would be checked, 1 when it would not.
+    `given` names the settings that came from the command line (`gate`, `checks_per_day`)."""
     core = _core()
+    if checks_per_day is None:
+        checks_per_day = core.DEFAULT_CHECKS_PER_DAY
     path = Path(lessons_file).expanduser()
     lines: list[str] = []
     if not path.is_file():
@@ -60,11 +73,31 @@ def report(lessons_file: str, tool: str, gate: str, agent: str, history_chars: i
         + (", ".join(f"{n} {state}" for state, n in sorted(states.items())) or "none")
         + "."
     )
+    lines.append(_config_note(gate, checks_per_day, given))
     lessons = core.read_lessons(path, agent=agent)
     lines.append(
         f"The check would carry {len(lessons)} of them "
         f"(kept by you, for agent '{agent}', at most {core.SET_MAX})."
     )
+    every_kept = core.read_lessons(path, set_max=len(body) + 1, agent=agent)
+    if len(every_kept) > len(lessons):
+        if headed:
+            steps = sum(1 for lesson in lessons if lesson.get("tool") != [])
+            all_steps = sum(1 for lesson in every_kept if lesson.get("tool") != [])
+            if not steps:
+                about = f"the {len(lessons)} most recently said, all about replies"
+            elif steps < all_steps:
+                about = f"the {steps} most recently said of the {all_steps} about tool calls"
+            else:
+                about = f"the {steps} about tool calls first"
+            if 0 < steps < len(lessons):
+                about += f", then the {len(lessons) - steps} most recently said about replies"
+            lines.append(f"{len(every_kept)} kept for this agent; the check carries {len(lessons)}: {about}.")
+        else:
+            lines.append(
+                f"{len(every_kept)} lessons in this plain file; the check carries the "
+                f"{len(lessons)} written last."
+            )
     if not lessons:
         if states.get("kept") and (not headed or "review" in rows[0]):
             lines.append(
@@ -102,13 +135,25 @@ def report(lessons_file: str, tool: str, gate: str, agent: str, history_chars: i
         f"none, the rest name tools: {shown}."
     )
     checked = gate == "all" or core.gate_passes(lessons, tool)
+    if never == len(lessons):
+        if gate == "all":
+            lines.append(
+                "No kept lesson is about tool calls; with gate 'all' every call is still checked "
+                "against your lessons about replies."
+            )
+        else:
+            lines.append("No kept lesson applies to tool calls: the check will not run.")
+            lines.append(
+                "Lessons about replies do not open the check; a lesson is about a tool call when it "
+                "has `kind: step` or names a tool."
+            )
     if gate == "all":
         lines.append("Gate 'all': every tool call is checked, one model call each.")
     elif every:
         lines.append(
             "Gate 'tool': because some lesson names no tool, EVERY tool call is checked, one model call each."
         )
-    else:
+    elif never < len(lessons):
         lines.append("Gate 'tool': only calls of the tools named above are checked.")
     prompt = core.check_prompt(
         "x" * history_chars,
@@ -120,11 +165,13 @@ def report(lessons_file: str, tool: str, gate: str, agent: str, history_chars: i
         f"One check would send about {len(prompt):,} characters (roughly {len(prompt) // 4:,} tokens) "
         f"with {history_chars:,} characters of session history, and read a short answer."
     )
-    limit = core.DEFAULT_CHECKS_PER_DAY
-    lines.append(
-        f"Limits unless you change them: 3 checks a turn, {limit} a day "
-        f"(about {limit * (len(prompt) // 4):,} tokens a day at most)."
-    )
+    if checks_per_day:
+        lines.append(
+            f"Limits: 3 checks a turn (the default), {checks_per_day:,} a day "
+            f"(about {checks_per_day * (len(prompt) // 4):,} tokens a day at most)."
+        )
+    else:
+        lines.append("Limits: 3 checks a turn (the default), no daily limit (0).")
     lines.append(
         f"Result: a call of '{tool}' would be {'CHECKED' if checked else 'run unchecked (gate_skip)'}. "
         "No model call was made and nothing was written."
@@ -132,15 +179,47 @@ def report(lessons_file: str, tool: str, gate: str, agent: str, history_chars: i
     return (0 if checked else 1), lines
 
 
+def _config_note(gate: str, checks_per_day: int, given: tuple[str, ...]) -> str:
+    """One line: the dry run does not read the Hermes config, so say which values it used."""
+    limit = f"a daily limit of {checks_per_day}" if checks_per_day else "no daily limit (0)"
+    used = (
+        f"gate '{gate}' ({'given on the command line' if 'gate' in given else 'the default'}) and "
+        f"{limit} ({'given on the command line' if 'checks_per_day' in given else 'the default'})"
+    )
+    return (
+        f"This dry run does not read the Hermes config: it used {used}. If your config.yaml sets "
+        "`gate` or `max_checks_per_day` otherwise, pass those values with --gate and --checks-per-day."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     parser.add_argument("--lessons-file", required=True)
     parser.add_argument("--tool", default="terminal", help="the tool of the made-up call (default: terminal)")
-    parser.add_argument("--gate", default="tool", choices=["tool", "all"])
+    parser.add_argument("--gate", choices=["tool", "all"], help="the `gate` your config sets (default: tool)")
+    parser.add_argument(
+        "--checks-per-day",
+        type=int,
+        help=(
+            "the `max_checks_per_day` your config sets "
+            f"(default: {_core().DEFAULT_CHECKS_PER_DAY}; 0 is no limit)"
+        ),
+    )
     parser.add_argument("--agent", default="hermes")
     parser.add_argument("--history-chars", type=int, default=4000)
     args = parser.parse_args(argv)
-    code, lines = report(args.lessons_file, args.tool, args.gate, args.agent, args.history_chars)
+    if args.checks_per_day is not None and args.checks_per_day < 0:
+        parser.error("--checks-per-day must be 0 or more")
+    given = tuple(key for key in ("gate", "checks_per_day") if getattr(args, key) is not None)
+    code, lines = report(
+        args.lessons_file,
+        args.tool,
+        args.gate or "tool",
+        args.agent,
+        args.history_chars,
+        args.checks_per_day,
+        given,
+    )
     print("\n".join(lines))
     return code
 

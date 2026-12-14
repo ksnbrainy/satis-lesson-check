@@ -28,7 +28,7 @@ NAME = "satis_lesson_check"
 TASK = NAME  # the auxiliary task slot (`auxiliary.satis_lesson_check` in the profile's config)
 
 # As measured.
-SET_MAX = 12  # lessons kept; the one least recently said leaves
+SET_MAX = 12  # lessons carried; see `_lesson_file_set` for which leave first
 CHECK_HISTORY = 20_000  # characters of the history's end the check carries
 CHECK_ANSWER = 2_000  # characters of the proposed step the check carries
 LESSONS_TITLE = "== Standing lessons from the person, kept from earlier work =="
@@ -189,7 +189,11 @@ def _jsonl(path: Path, first_must_read: bool = False) -> list[dict[str, Any]]:
 
 def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int) -> list[dict[str, Any]]:
     """The set from a lesson file (`satis-lessons/1`; `rows[0]` is its header): kept lessons in this
-    agent's scope, the most recently said first, in the order the lesson-file tools use.
+    agent's scope, at most `set_max`. The check runs before a tool call, so lessons about tool calls
+    (`step`) take the places first, the most recently said first among them; lessons about replies
+    fill only the places left, the most recently said first. (The lesson-file tools order all kept
+    lessons by when they were last said alone; here that order would let a file of many reply
+    lessons push every step lesson out, and the `tool` gate would then never open.)
 
     Read leniently, since this runs before a tool call and must not stop the agent: a line that is not
     a lesson is passed over, and a `state` that is not exactly `kept` counts as not kept. What a
@@ -223,21 +227,24 @@ def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int
             if isinstance(entry, dict) and isinstance(entry.get("on"), str):
                 days.append(entry["on"])
         tool: list[str] | None = (tools or None) if step else []
-        chosen.append(((max(days, default=""), number), {"text": text, "tool": tool}))
-    chosen.sort(key=lambda pair: pair[0], reverse=True)
+        chosen.append(((step, max(days, default=""), number), {"text": text, "tool": tool}))
+    chosen.sort(key=lambda pair: pair[0], reverse=True)  # step lessons first, then by last said
     return [lesson for _, lesson in chosen[:set_max]]
 
 
 def read_lessons(
     path: str | Path | None, set_max: int = SET_MAX, agent: str = DEFAULT_AGENT
 ) -> list[dict[str, Any]]:
-    """The set: at most `set_max` lessons, the most recently said first; `[]` when there is none.
+    """The set: at most `set_max` lessons; `[]` when there is none.
 
     A file whose first line carries `"format"` is a lesson file (`satis-lessons/1`): its kept
-    lessons in `agent`'s scope. Another format value gives `[]`.
+    lessons in `agent`'s scope, lessons about tool calls first and lessons about replies in the
+    places left, each the most recently said first (`_lesson_file_set`). Another format value
+    gives `[]`.
     Otherwise a plain file the person wrote: one JSON object a line with a `text` and optionally a
     `tool` (a name or a list of names, what the `tool` gate reads): the last `set_max` lines, the
-    last written first.
+    last written first. A plain file has no lesson about replies: a line without `tool` opens the
+    gate for every tool, so no kind is put first there.
     A row there that carries a `state` other than `kept`, `origin: counted` or a `from_key` is a
     lesson-file row without its header and is not read.
 

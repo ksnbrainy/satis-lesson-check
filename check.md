@@ -55,20 +55,39 @@ one turn (3 by default) the rest of that turn runs unchecked.
 | `state_db` | `<hermes home>/state.db` | the session database, opened read-only |
 
 `hermes plugins config satis_lesson_check` lists these (the manifest carries them as `config_schema`).
-Each can also come from an environment variable `SATIS_LESSON_CHECK_<SETTING>`. To give the check its
-own model, set it in the auxiliary slot:
+Each can also come from an environment variable `SATIS_LESSON_CHECK_<SETTING>`.
+
+### A cheaper model for the check
+
+Unless you say otherwise, the check is asked of your agent's own main model. To give it its own
+model, add an `auxiliary:` block at the top level of the profile's `config.yaml`, beside the
+`plugins:` block (both shown whole here; `satis_lesson_check` is the slot's name, the `task`
+setting above):
 
 ```yaml
+plugins:
+  enabled:
+    - satis_lesson_check
+  entries:
+    satis_lesson_check:
+      settings:
+        mode: observe
+        lessons_file: /path/to/lessons.jsonl
+
 auxiliary:
   satis_lesson_check:
-    provider: <provider id>
-    model: <model id>
+    provider: <provider id>   # EXAMPLE placeholder: a provider your profile can already reach
+    model: <model id>         # EXAMPLE placeholder: a cheaper model that provider serves
 ```
 
-(or `SATIS_LESSON_CHECK_MODEL`, which also needs your consent to a model override: set
+Replace both placeholders with your own names (the ones your profile already uses for that
+provider), then restart the agent. Which model to choose is yours: the numbers on this page were
+measured with Claude Opus 5.5 and Claude Sonnet 5.5 only.
+
+The other way is `SATIS_LESSON_CHECK_MODEL`, which also needs your consent to a model override: set
 `plugins.entries.satis_lesson_check.llm.allow_model_override: true` in `config.yaml`. The plugin
 does not declare the `llm.model_override` capability, so the harness shows no consent prompt for it.
-Without the consent every check is a `model_error` and the call runs).
+Without the consent every check is a `model_error` and the call runs.
 
 ## Capabilities (Hermes 0.23 and later)
 
@@ -116,13 +135,17 @@ With the default tool gate, at list prices read on 2026-12-12 (no caching), that
 per 100 agent steps with Claude Opus 5.5 as the check's model, and about $0.30 with Claude Sonnet 5.5.
 
 **Which model pays.** Unless you set the auxiliary slot, the check is asked of your agent's own main
-model, at that model's price. A cheaper model in the slot is the first thing to set if cost matters.
+model, at that model's price. A cheaper model in the slot is the first thing to set if cost matters:
+[a cheaper model for the check](#a-cheaper-model-for-the-check) has the lines to paste.
 
 **Which lessons make it run.** In a lesson file, a lesson about replies (no tool named, not marked
 `step`) is shown to the check but never makes it run; a lesson that names tools makes it run on those
 tools; a `step` lesson with no tool, or a line with no `tool` in a plain file you wrote, makes it
-run on **every** call. `dry_run.py` (front page, step 2) tells you which of these you have before
-anything is spent.
+run on **every** call. The check carries at most 12 lessons from a lesson file: lessons about tool
+calls take the places first, the most recently said first, and lessons about replies fill the places
+left (before 0.1.8 the 12 most recently said won, whatever their kind). A file whose kept lessons
+are all about replies never makes it run under the default gate. `dry_run.py` (front page, step 2)
+tells you which of these you have before anything is spent.
 
 At most 3 checks a turn and 200 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
 2,500 input tokens at the default history, so the daily limit is about half a million input tokens

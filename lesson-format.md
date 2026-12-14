@@ -227,7 +227,10 @@ no check). What that changes for the person, compared with the counter's files:
 - **The gate:** a `step` lesson opens the default `tool` gate for the tools it names, or for
   every tool when it names none. A `reply` lesson is among the lessons the check reads but never
   opens the gate by itself: it is about how to answer, and the check runs before tool calls.
-- The 12 most recently said are used, ordered as `block` orders them.
+- At most 12 are used: `step` lessons take the places first, the most recently said first, and
+  `reply` lessons fill the places left, the most recently said first. (Up to version 0.1.7 of
+  the plugin the 12 most recently said were used whatever their kind, so many `reply` lessons
+  could leave no `step` lesson in the set and the check never ran.)
 
 The nightly counter keeps the file current by itself when it is run with `--lessons-file FILE`
 (and `--agent LABEL`, default `hermes`): after each night it does what `from-counter` does, with
