@@ -168,8 +168,9 @@ class Counter:
         if len(rows) > most:
             lines.append(f"  (and {len(rows) - most} more)")
         lines.append(
-            f"Keep or drop each: {review.command()} review {self.lessons_file} --dir {self.c}"
-            + ("" if self.group == "agent" else f" --group {self.group}")
+            f"Keep or drop each: {review.command()} review {shlex.quote(str(self.lessons_file))} "
+            f"--dir {shlex.quote(str(self.c))}"
+            + ("" if self.group == "agent" else f" --group {shlex.quote(str(self.group))}")
         )
         return lines
 

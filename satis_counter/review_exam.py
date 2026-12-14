@@ -418,7 +418,7 @@ def describe(state: Mapping[str, Any], *, apart_from: Sequence[Mapping[str, Any]
         lines += [
             f"  {len(corrections)} corrections ({sum(1 for row in corrections if row['steer'])} typed into "
             f"a running turn); {sum(1 for row in corrections if row['step'] is not None)} name the agent "
-            f"step they are about; {len(state['lessons'])} lessons kept in all, {len(state['kept'])} in the "
+            f"step they are about; {len(state['lessons'])} lessons in all, {len(state['kept'])} in the "
             f"set now; {repeats} corrections say a kept lesson again "
             f"({sum(1 for row in corrections if row['repeats'] is not None and row['step'] is not None)} of "
             "them with a step).",

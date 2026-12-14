@@ -5,6 +5,7 @@ Vendored from Satis by the add-on's build: only what the nightly counter uses. D
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -66,6 +67,26 @@ def _is_turn(line: dict[str, Any] | None) -> bool:
         and isinstance(line.get("message"), dict)
         and not line.get("isSidechain")
     )
+
+
+# A `user` text block that is wholly these was written by the program, not typed: the word that
+# a background command ended, a reminder, a local or shell command's output or its caveat, the
+# mark of an interruption. On three real folders (counted 2026-12-14, numbers only) 156 blocks
+# were wholly such a wrapper and 5 of them carried `isMeta`, so the mark alone does not find
+# them. The match is one or more WHOLE wrappers with nothing but blank space between them, and a
+# wrapper's body never holds its own closing tag: so `[wrapper] a person's sentence [wrapper]`
+# is the person's message and is kept whole, as is a message that quotes a wrapper. What a
+# person typed after a slash command, or as a shell command, is not in the list.
+_WRAPPER = (
+    r"<(task-notification|system-reminder|local-command-stdout|local-command-stderr"
+    r"|local-command-caveat|bash-stdout|bash-stderr)>(?:(?!</\1>).)*</\1>"
+)
+
+
+_PROGRAM_NOTE = re.compile(
+    rf"(?:\s*(?:{_WRAPPER}|\[Request interrupted by user[^\]\n]*\]))+\s*",
+    re.DOTALL,
+)
 
 
 def _scripted(entrypoints: set[str]) -> bool:
@@ -235,7 +256,10 @@ class Scan:
                             said = []
                         self._event(events, summaries, "tool", _text(block.get("content")), t)
                     elif isinstance(block.get("text"), str):
-                        said.append(block["text"])
+                        if _PROGRAM_NOTE.fullmatch(block["text"].strip()):
+                            left_out["notes"] += 1
+                        else:
+                            said.append(block["text"])
                     elif isinstance(block.get("type"), str):
                         said.append(f"[{block['type'][:40]}]")
                 if said:

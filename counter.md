@@ -316,6 +316,15 @@ several agents below it takes `LABEL=FOLDER`.)
   not marked, and counts as yours; so does `claude -p` run by anything the desktop app started (the
   app puts its own mark on every process under it; seen on one machine). If programs drive your Claude Code, the corrections found may not
   be a person's.
+- **A run nobody watched has no corrections to count.** The counter looks for what a person told
+  the agent; in a session where the only thing you typed is the first request, it finds nothing,
+  by design. Lines the program itself puts where your messages go (the word that a background
+  command ended, a reminder, a command's output, the mark of an interruption) are passed over
+  when the whole message is one or more of them and nothing else, so they are not read as you
+  speaking; a sentence of yours beside or between them is kept whole. On three real folders
+  (counts only) 156 messages were wholly such a line and 5 of them carried the program's own
+  mark, so the mark alone would not find them. The list is not complete: the lines a slash
+  command leaves are still read as yours.
 - **Helper agents' spend is left out unless you ask.** Sub-agents a session started keep their own
   files beside it. They are never read for text, and the cost (below) does not open them by default:
   it is then too low, and the receipt says by how many files.

@@ -202,7 +202,7 @@ def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int
             continue
         if not text.strip() or row.get("state", "kept") != "kept":
             continue
-        if not reviewed and row.get("origin") == "counted":
+        if not reviewed and _counted(row):
             continue
         named = row.get("tool")
         tools = [name for name in named if isinstance(name, str)] if isinstance(named, list) else []
@@ -265,10 +265,17 @@ def read_lessons(
         and "night" not in row
         and "session" not in row
         and row.get("state", "kept") == "kept"
-        and row.get("origin") != "counted"
+        and not _counted(row)
         and "from_key" not in row
     ]
     return mine[::-1][:set_max]
+
+
+def _counted(row: Mapping[str, Any]) -> bool:
+    """A counter's review wrote this row. Read loosely (`Counted`, ` counted `): the word decides
+    whether a model's sentence is passed over, so a different spelling must not let it through."""
+    origin = row.get("origin")
+    return isinstance(origin, str) and origin.strip().lower() == "counted"
 
 
 def gate_passes(lessons: Sequence[Mapping[str, Any]], tool_name: str) -> bool:
