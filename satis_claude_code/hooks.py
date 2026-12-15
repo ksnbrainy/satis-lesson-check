@@ -22,6 +22,10 @@ agents, `python -m satis_counter.agents`, reads).
 `session-start --about-file FILE` places the person's about file (`satis-about/1`) after the
 lessons, in the room the lessons leave under the agent's cap, and the line in `starts.jsonl` gains
 `about` (entries placed) and `about_left` (entries left out): "given", as counts.
+When lessons wait for the person's decision (at least 3, or one proposed more than 14 days ago),
+`session-start` ends with one sentence asking the agent to run `review FILE --sheet` and ask the
+person once; at most once in 7 days, by the `nudged` mark of the rows in `starts.jsonl` (without
+`--dir` there is no record, and the sentence comes at every start while the rule holds).
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +57,7 @@ ABOUT_MIN = 300  # under this much room the about block is left out whole (its l
 NO_HISTORY = "(the history is not available to this check)"
 TURNS_KEPT = 64
 ASK_ANSWER_MAX = 20_000  # characters of the ask command's answer that are read
+NUDGE_TAIL = 65_536  # bytes at the end of `starts.jsonl` read for the last start that carried the nudge
 
 
 def _input() -> dict[str, Any]:
@@ -83,6 +89,42 @@ def _placed(text: str, lessons_file: str, agent: str) -> tuple[int, int]:
         row["id"]: row.get("from") for row in satis_lessons.read(Path(lessons_file).expanduser()).lessons
     }
     return len(ids), sum(1 for n in ids if learned.get(n) not in (None, agent))
+
+
+def _last_nudged(folder: str | None) -> date | None:
+    """The day of the latest start that carried the sentence about waiting lessons, from the tail of
+    `starts.jsonl`; None without `--dir` or without such a row."""
+    if not folder:
+        return None
+    latest = 0.0
+    with (
+        contextlib.suppress(OSError, ValueError),
+        (Path(folder).expanduser() / "starts.jsonl").open("rb") as log,
+    ):
+        log.seek(0, os.SEEK_END)
+        log.seek(max(0, log.tell() - NUDGE_TAIL))
+        for line in log.read().split(b"\n"):
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("nudged") and isinstance(row.get("t"), (int, float)):
+                    latest = max(latest, float(row["t"]))
+    try:
+        return date.fromtimestamp(latest) if latest > 0 else None
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def nudge_text(lessons_file: str, folder: str | None) -> str:
+    """The sentence about lessons waiting for the person (`satis_lessons.review.nudge`), or `""`."""
+    try:
+        from satis_lessons import review
+
+        path = Path(lessons_file).expanduser()
+        return review.nudge(path, satis_lessons.read(path), last=_last_nudged(folder))
+    except KeyboardInterrupt:
+        raise
+    except BaseException:
+        return ""
 
 
 def about_text(about_file: str, agent: str, room: int) -> tuple[str, int, int]:
@@ -124,16 +166,21 @@ def session_start(args: argparse.Namespace) -> int:
         text = ""
     if text:
         sys.stdout.write(text)
+    note = nudge_text(args.lessons_file, args.dir) if args.lessons_file and not fault else ""
+    if len(text) + len(note) + 1 > min(args.max_chars, START_CAP - 100):
+        note = ""  # the lessons keep their room
     entries = left = 0
     if args.about_file:
         # The lessons come first and keep their room: they are what was counted. The about block
         # gets what is left under the agent's cap, whole entries only.
-        room = min(args.max_chars, START_CAP - 100) - len(text) - 1
+        room = min(args.max_chars, START_CAP - 100) - len(text) - 1 - (len(note) + 1 if note else 0)
         block, entries, left = about_text(args.about_file, args.agent, room)
         if block and not fault:
             sys.stdout.write(("\n" if text else "") + block)
     else:
         block = ""
+    if note:
+        sys.stdout.write(("\n" if text or block else "") + note + "\n")
     if fault:
         # One JSON object and nothing else on standard output: the agent reads it as the hook's
         # answer, shows `systemMessage` to the person, and places the about block as before.
@@ -154,6 +201,8 @@ def session_start(args: argparse.Namespace) -> int:
         if args.about_file:  # counts only, never an entry's text
             row["about"] = entries
             row["about_left"] = left
+        if note:
+            row["nudged"] = 1
         _log(args.dir, row, "starts.jsonl")
     return 0
 

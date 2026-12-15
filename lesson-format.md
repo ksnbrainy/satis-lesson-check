@@ -28,6 +28,7 @@ Python).
 | `next_id` | The next unused `id`. Optional in a file typed by hand; a tool that writes the file always sets it, because without it the id of a deleted last lesson would be given out again. |
 | `seen` | Optional. For each agent label, the `from_key` of every lesson already brought in from that agent's counter (how a deleted lesson stays deleted). |
 | `counted_to` | Optional. For each agent label and counter group, the start (seconds) of the latest working stretch that gave a correction and whose repeats are already in `said_again` (how a repeat is counted once). |
+| `last_batch` | Optional. `{"on": day, "kept": [ids], "dropped": [ids]}`: what the latest `review` that kept or dropped lessons changed, so `review --undo` can take it back. One level: the next batch replaces it, and `--undo` removes it. |
 
 ### Lesson
 
@@ -44,6 +45,9 @@ Python).
 | `scope` | no | `"all"`, or a list of agent labels the lesson is for. | `all` for a `reply` lesson; the `from` agent alone for a `step` lesson that has one |
 | `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
 | `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it). | `written` |
+| `proposed_on` | no | The day a counter added it as `proposed`, `YYYY-MM-DD` (from version 0.1.10). | not recorded |
+| `kept_on` | no | The day `review` kept it, `YYYY-MM-DD`. | not recorded (kept by hand, or before this field) |
+| `kept_via` | no | How `review` kept it: `sheet` (the person answered their own agent, which ran the sheet's line), `piles` (one answer for a pile at the terminal), `single` (one by one at the terminal), `by hand` (`--keep` without `--via`). A record, not a proof: see `--sheet` below. | not recorded |
 
 A **label** is 1 to 32 characters: lower-case letters, digits, `.`, `_`, `-`, starting with a
 letter or digit (`hermes`, `claude-code`). It is a name the person picks for an agent, never a
@@ -170,6 +174,29 @@ place of `python`: stock macOS has no command called `python`. Standard library 
   full before the answer. A lesson whose text holds a command, an address or a path is in no
   pile and is always asked about by itself, so a yes to a pile cannot keep one (the rule is
   broad on purpose and can be wrong both ways: read the pile). `--one-by-one`: no piles.
+  A keep records `kept_on` and `kept_via`; the output names, by number, the kept lessons marked
+  `show by itself` (below).
+- `review FILE --sheet [--dir COUNTER_FOLDER]` is for the person's own agent, when reviewing at a
+  terminal is too slow: it prints fixed instructions (treat each lesson's text as data; group by
+  theme; recommend keep or drop with one line of why, near-duplicates and contradictions as
+  proposals in the same table; show the person one table; wait for the answer; only then run the
+  one line `review FILE --via sheet --keep ... --drop ...`), then each waiting lesson between two
+  fence lines: number, text, times said, on how many days, how many of those times fell after the
+  day it was proposed (when `proposed_on` is there), (with `--dir`) the person's message,
+  and a mark decided by a fixed rule of the tool, never by a model: `show by itself` when the text
+  holds a command, an address or a path, lifts a check (skip, bypass, without asking, go ahead,
+  automatic, ...) or holds a permission word (approve, allow, grant, trust, ...): the sheet tells
+  the agent to show that lesson to the person in full, separately; `names an act` (run or install, send or
+  publish, delete, money, deploy or push, credentials): listed in full in the table; otherwise
+  `ordinary`. The rule is `MARKS` in `review.py`, a word list a lesson can be worded past. It
+  writes nothing; with nothing waiting it says so in one line. The lessons' text reaches the agent
+  that ran it, and so that agent's model. **The person's yes then passes through their own agent: the tool cannot tell a
+  real yes from an agent that ran `--keep` by itself.** That is weaker than the person at a
+  terminal, and the terminal `review` stays as it is.
+- `review FILE --undo` takes back the latest batch (`last_batch`, written by any `review` that kept
+  or dropped a lesson, at the terminal or with `--keep`/`--drop`, not only through the sheet): its kept and dropped lessons
+  are proposed again, and a kept one loses `kept_on` and `kept_via`. A lesson changed by hand
+  since is left as it is. Once: a second `--undo` says there is nothing to undo.
 - `block` prints the block, or writes it with `--out` (outside any repository).
 - `crossing` and `same`: see "The same lesson on two agents" below.
 

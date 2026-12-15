@@ -28,6 +28,8 @@ SETTINGS = (
     "log_file",
     "state_db",
     "agent",
+    "place",
+    "place_sections",
 )
 #: Environment variable names read when the plugin's config has no value for a setting.
 ENV = {key: "SATIS_LESSON_CHECK_" + key.upper() for key in SETTINGS}
@@ -159,12 +161,54 @@ def _asker(ctx: Any, settings: Any, task_registered: bool) -> Any:
     return ask
 
 
+#: The section's names, tried in this order: the harness gives the shared room to sections sorted by
+#: name, so the first sorts early; the second is for a harness that refuses a name starting with a digit.
+SECTION_IDS = ("00_satis_lessons", "satis_lessons")
+#: The second section's names (`place_sections: 2`), in the same order; only a name that sorts after
+#: the first section's registered name is tried, so the two are always rendered in their order.
+SECOND_SECTION_IDS = ("01_satis_lessons", "satis_lessons_2")
+SECTION_MAX = 4000  # the harness's own limit for one section; the block is built under `core.PLACE_MAX`
+
+
+def _register_section(ctx: Any, placer: Any, names: tuple[str, ...] = SECTION_IDS) -> str:
+    """ADAPTER: `ctx.register_system_prompt_section(id, content, position="after_memory",
+    max_chars=...)` (read in the harness source, 0.23.6 and 0.21.6, 2026-12-14; the first section
+    run on a real 0.23.6, the second not): `content` may be a callable given the session's
+    details; it is called once for a new session (not again on a later turn or a resumed process)
+    and, by the source, again after a compaction; its text is kept in that session's system
+    prompt. A section over `max_chars` (4,000 at most) is left out whole, which is why the block is
+    built smaller. Sections are rendered in the order of their ids; one that does not fit in the
+    8,000 characters all plugins share is left out whole. The harness catches a callback's error
+    and leaves that section out, so the callback (`core.Placer`) never raises.
+
+    The name that was registered; `""` when the harness has no such call or refused every name."""
+    register = getattr(ctx, "register_system_prompt_section", None)
+    if not callable(register):
+        return ""
+    for section in names:
+        for more in ({"position": "after_memory", "max_chars": SECTION_MAX}, {}):
+            try:
+                register(section, placer, **more)
+            except Exception:  # noqa: S112 - a refused name or argument: try the next form
+                continue
+            return section
+    return ""
+
+
 def register(ctx: Any) -> None:
     """The harness's entry point: read the settings and add the hook.
 
     The hook the manifest declares is always registered, so what registers equals what is declared;
     with the mode `off` the callback returns at its first line (no file read, no model call, no
-    log) and no auxiliary task slot is added."""
+    log) and no auxiliary task slot is added.
+
+    With `place: on`, one system-prompt section is registered too: the person's kept lessons, for
+    each new session (`core.Placer`). With `place` off (the default) no section is registered, so
+    the harness has nothing of this plugin's to render or to report as empty. When the harness has
+    no such call, or refuses the section, one row in `starts.jsonl` says so (`no_section_call`).
+
+    With `place_sections: 2` as well, a second section follows the first (`01_satis_lessons`): the
+    kept lessons the first had no room for. It is registered only when the first was."""
     core = _core()
     settings = core.settings_from(_read_settings(ctx))
     db_path, log_file = _default_paths()
@@ -173,3 +217,17 @@ def register(ctx: Any) -> None:
         settings, _asker(ctx, settings, task_registered), db_path=db_path, log_file=log_file
     )
     ctx.register_hook("pre_tool_call", checker)
+    if settings.place == "on":
+        placer = core.Placer(settings, log_file=log_file)
+        first = _register_section(ctx, placer)
+        if not first:
+            with contextlib.suppress(Exception):
+                placer._log({"agent": settings.agent, "code": "no_section_call", "lessons": 0, "section": 1})
+        elif settings.place_sections == 2:
+            more = core.Placer(settings, log_file=log_file, section=2)
+            names = tuple(name for name in SECOND_SECTION_IDS if name > first)
+            if not _register_section(ctx, more, names):
+                with contextlib.suppress(Exception):
+                    more._log(
+                        {"agent": settings.agent, "code": "no_section_call", "lessons": 0, "section": 2}
+                    )

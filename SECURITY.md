@@ -29,7 +29,11 @@ For example:
 - a file written outside the folders you named, a file written readable by other users, or a
   lesson file or settings file written over without being read first;
 - a hook or the check failing closed (stopping the agent) where the pages say it fails open, or a
-  block that can loop.
+  block that can loop;
+- in `review --sheet`: the mark `show by itself` missing on a lesson whose text holds a command, an
+  address, a path, a permission word or words that lift a check; a keep that is not recorded with
+  its route (`kept_via`); text inside a lesson that makes the agent reading the sheet keep a lesson
+  with no answer from the person.
 
 ## Not in scope
 
@@ -47,6 +51,20 @@ For example:
 
 - The nightly review is a model reading your chats. What it finds is only proposed; nothing it
   wrote is checked or placed until you keep it (`python -m satis_lessons review FILE`).
+- With `review FILE --sheet` your own agent reads the waiting lessons and asks you once, so your
+  yes passes through your agent. The tool cannot tell a real yes from an agent that ran `--keep`
+  by itself; that is weaker than you at a terminal, and the terminal `review` stays. What the tool
+  adds is by rule: the marks are its own, each keep records its day and route, the result names
+  the kept lessons marked `show by itself`, and `review FILE --undo` takes the last batch back.
+  Each lesson's text is one line between the tool's fence lines and cannot forge them, and
+  `--keep` takes only lesson numbers, so nothing a lesson says keeps a lesson by the tool's own
+  doing; a lesson can still try to talk your agent into running the line, which only your
+  reading of the table catches. The marks are a word list: a lesson can be worded past them.
+- With `place: "on"` the Hermes plugin puts your kept lessons into each new session's system
+  prompt ([`place.md`](place.md)). Only kept lessons of a lesson file are placed, each as one
+  line, in at most 3,800 characters; a kept lesson that reaches the agent there without your
+  yes is in scope. The marks that open and close an HTML comment (`<!--`, `-->`) are broken with
+  a blank in every placed line, so a lesson cannot end or open Hermes's own wrapper around the section.
 - Runs on macOS and Linux. Windows is not supported.
 - Everything is watch-only until you change a setting. `block` mode can stop a tool call; read
   "When it fails" on `check.md` first.

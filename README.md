@@ -2,8 +2,8 @@
 
 **For people who run Hermes Agent or Claude Code and have corrected their agent on the same thing
 twice.** It proposes each correction as a one-sentence lesson in a file on your own machine, puts the
-lessons you keep in front of the agent again (on Hermes: a second look before each tool call; on Claude Code: a
-block at the start of each session), and prints a weekly page of counts: how often you corrected the
+lessons you keep in front of the agent again (a second look before each tool call on Hermes; a block
+at the start of each session on Claude Code and, switched on, on Hermes), and prints a weekly page of counts: how often you corrected the
 agent, and how often it was a mistake you had corrected before.
 
 The top of that page, from [`sample-receipt.txt`](sample-receipt.txt). **The numbers are made up**: no
@@ -69,9 +69,9 @@ asked for one (`--lessons-file`), and the cron line if you added it; [Removing i
 
 **Nothing a model wrote reaches your agent without your yes.** The nightly review is a model's reading
 of your chats, and a chat can hold text you never meant as a correction (a pasted page, a tool's
-output). So every lesson it finds is only *proposed*; you keep or drop each
-(`python3.12 -m satis_lessons review FILE`, from inside this folder), and only kept lessons are checked
-or placed.
+output). So every lesson it finds is only *proposed*; you keep or drop each (`python3.12 -m satis_lessons review FILE`,
+from inside this folder; `--sheet` lets your own agent ask you once, a weaker yes; `--undo` takes the last
+batch back: [`SECURITY.md`](SECURITY.md)), and only kept lessons are checked or placed.
 
 ## Try it in five minutes (watch-only)
 
@@ -134,8 +134,8 @@ what it would have done.
 1. Copy the folder `satis_lesson_check/` into your profile's plugins folder:
    `<hermes home>/plugins/satis_lesson_check/` (the default home is `~/.hermes`; a named profile's is
    `~/.hermes/profiles/<name>/`). It needs Hermes Agent 0.21.6 or later (by its manifest and the
-   harness's source; not run there); tested on 0.23.6 (2026-12-14: a real tool call checked in
-   observe mode on a local model). A copied folder needs nothing more: `hermes plugins adopt` is
+   harness's source; not run there). Verdicts so far: only on 0.23.6 and only from a local model, none from a hosted provider. On a gateway serving several profiles,
+   0.1.9 and earlier failed every check ([fixed in 0.1.10](check.md#when-the-log-shows-model_error); a run on a scratch gateway with two profiles passed). A copied folder needs nothing more: `hermes plugins adopt` is
    for a git clone and says "nothing to adopt" here. Hermes 0.23 refuses a model with a context
    under 64K for its own agent loop (it matters with a small local model). The plugin declares no
    capability and needs none ([`check.md`](check.md#capabilities-hermes-023-and-later)).
@@ -149,7 +149,7 @@ what it would have done.
    It prints counts only: how many lessons the check would carry, which tools would be checked, and
    the size of one check's question. It does not read your `config.yaml`: pass a `gate` or
    `max_checks_per_day` you set there with `--gate` and `--checks-per-day`. **The check carries at
-   most 12 lessons, lessons about tool calls first** (`kind: step`, or a `tool` named); a file whose
+   most 12 lessons, lessons about tool calls first** (`kind: step`, or a `tool` named and no `kind`); a file whose
    kept lessons are all about replies gives it nothing to do under the default gate, and the dry
    run says so. **A lesson file the counter wrote, or one written before review existed, holds only
    proposed lessons until you review them** (`review`; command 2 above prints the line): with 0 kept
@@ -173,7 +173,7 @@ what it would have done.
 4. Restart the agent. Settings are read once, when the plugin loads. After your next tool call,
    the last line of `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` says what happened:
    `same` or `moved_observe` is a check that worked; `gate_skip` and `no_lessons` mean no model was
-   asked; `model_error` carries the error's class name ([`check.md`](check.md#when-it-fails)).
+   asked; `model_error` carries the error's class name ([`check.md`](check.md#when-the-log-shows-model_error)).
 5. Use the agent as usual for a few days, then read the page (command 3 with
    `--check-log <hermes home>/plugin-data/satis_lesson_check/checks.jsonl`). Switch `mode` to `block`
    only if what it would have stopped looks right to you.
@@ -183,7 +183,8 @@ To stop it: `mode: "off"` (keep the quotes, the safe spelling), or remove it fro
 you set the auxiliary slot it is asked of your agent's own main model:
 [a cheaper model for the check](check.md#a-cheaper-model-for-the-check) has the lines to paste;
 at most 3 checks a turn and 200 a day) and what
-happens when it fails (the call runs): [`check.md`](check.md).
+happens when it fails (the call runs): [`check.md`](check.md). **Lessons about replies** reach a
+Hermes agent another way: `place: "on"` gives each new session the lessons you kept ([`place.md`](place.md)).
 
 ## What it is based on, and what it cannot do
 
@@ -220,7 +221,7 @@ There is no Satis server. Three things call a model, each through access that is
   one, and `claude` is never run ([`counter.md`](counter.md#asking-a-model-of-your-own-early)).
 - **The Hermes check:** one model call for each checked tool call, through Hermes's own model access,
   to the model your profile uses. It holds the last 4,000 characters of the session, your kept
-  lessons and the planned step.
+  lessons and the planned step. With `place: "on"`, your kept lessons are also part of each session.
 - **The Claude Code hooks:** no model call and no network, unless you set an ask command yourself
   ([`claude-code.md`](claude-code.md)). The block they place becomes part of the session, so it goes
   to Claude Code's model like everything else in it.
@@ -232,11 +233,9 @@ What is written: the counter's folder (text from your chats; readable by you onl
 ## What it needs
 
 - **macOS or Linux.** Windows is not supported (the Claude Code hooks use a POSIX file lock, and nothing here was tried on Windows).
-- **Python 3.12 or later** for the counter, the receipt and the Claude Code hooks; standard library
-  only, nothing to install. (On macOS, `/usr/bin/python3` is 3.9: the commands say so in one line and
-  do nothing.) The Hermes plugin runs on the harness's own Python (3.10 or later).
-- **The `claude` command, signed in,** for the nightly review only (or a command of your own given
-  with `--ask-command`).
+- **Python 3.12 or later** for the counter, the receipt and the Claude Code hooks; standard library only, nothing to install.
+  (On macOS, `/usr/bin/python3` is 3.9: the commands say so in one line and do nothing.) The Hermes plugin runs on the harness's own Python (3.10 or later).
+- **The `claude` command, signed in,** for the nightly review only (or a command of your own given with `--ask-command`).
 - **Hermes Agent 0.21.6 or later** for the check; Claude Code for its hooks.
 
 ## Updating it
@@ -244,11 +243,11 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.8"`):
-  remove the installed folder, copy the new one, restart the agent. Do not copy over the old one:
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.10"`): move the
+  old folder out of `plugins/` (never beside the new one), copy the new one, restart ([how](updating.md#the-hermes-plugin)):
 
   ```sh
-  rm -rf <hermes home>/plugins/satis_lesson_check
+  mv <hermes home>/plugins/satis_lesson_check ~/.Trash/satis_lesson_check.$(date +%Y%m%d-%H%M%S)
   cp -R satis_lesson_check <hermes home>/plugins/satis_lesson_check
   ```
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then
@@ -283,6 +282,7 @@ lesson file. (Every `python -m ...` command on these pages is run from inside th
 | [`counter.md`](counter.md) | the nightly counter (options, caps, cron, failures); your lesson file; the weekly receipt; what the agent cost; counting Claude Code; several agents on one page; the about file |
 | [`updating.md`](updating.md) | moving to a newer version: the steps, and what changed in each |
 | [`check.md`](check.md) | the Hermes check: the lessons file, what it can notice, settings, what it sends, cost, failure |
+| [`place.md`](place.md) | kept lessons at the start of a Hermes session: what is placed, the limit, how to see it happened |
 | [`satis_lesson_check/README.md`](satis_lesson_check/README.md) | the plugin's own page, as a Hermes plugin catalog shows it |
 | [`claude-code.md`](claude-code.md) | the two Claude Code hooks, the plugin install, what each writes where |
 | [`lesson-format.md`](lesson-format.md), [`about-format.md`](about-format.md) | the two file formats, written so another tool can read and write them |

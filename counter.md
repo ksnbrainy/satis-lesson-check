@@ -149,7 +149,11 @@ that another tool can read and write the file without ours).
   on it** (`said_again`). The log gets one line of counts.
 - **You say which are yours.** `python -m satis_lessons review FILE --dir <the counter's folder>` shows
   each proposed lesson, how often you said it and your own message it was read from, and asks keep or
-  drop (`--list` only shows them; `--keep 3 5 --drop 4` asks nothing). Kept: `"state": "kept"`.
+  drop (`--list` only shows them; `--keep 3 5 --drop 4` asks nothing; `--sheet` prints them for
+  your own agent to ask you once, see [`lesson-format.md`](lesson-format.md)). Kept: `"state": "kept"`.
+  When you run the counter by hand and 3 or more lessons wait (or one was proposed over 14 days ago),
+  its lines end with one sentence naming the `--sheet` command, at most once in 7 days; the log
+  gets the line `lessons: the sheet was suggested` (no text) so it can tell. Run from cron, it prints nothing.
   Dropped: `"state": "retired"`, and it is not proposed again. Until then no agent is given it. A
   file written by a version before 0.1.3 had the counter's lessons as kept with nobody's yes: they are
   not given either, and the next run sets them back to proposed and says so.

@@ -10,22 +10,52 @@ they are new from the next run; a cron line that names this folder needs no chan
 
 ## The Hermes plugin
 
-It is a copy. Remove the installed folder first, then copy the new one from this folder, then
-restart the agent:
+It is a copy. Move the installed folder out of `plugins/` (to the trash, or to a folder of your
+own outside it), then copy the new one from this folder, then restart the agent:
 
 ```sh
-rm -rf <hermes home>/plugins/satis_lesson_check
+mv <hermes home>/plugins/satis_lesson_check ~/.Trash/satis_lesson_check.$(date +%Y%m%d-%H%M%S)
 cp -R satis_lesson_check <hermes home>/plugins/satis_lesson_check
 ```
+
+(`~/.Trash` is the macOS trash; on Linux, any folder outside `plugins/`. The name carries the
+time, so a second home's old copy does not land inside the first's.) **Never leave the old
+copy beside the new one inside `plugins/`, even renamed:** Hermes reads every folder there, both
+carry the same name in their `plugin.yaml`, and the one later in sort order wins, so
+`satis_lesson_check.old` would be the one loaded.
+
+To restart: `hermes gateway restart`. It refuses while the agent
+is in live work. Wait for a quiet moment. Adding `-y` restarts it anyway and interrupts that work,
+so use it only if you accept that. A gateway you started yourself in a terminal (`hermes gateway
+run`) is not restarted by that command: stop it there and start it again.
+`hermes chat` starts a gateway for its home that exits when idle; until it exits, it keeps the old
+plugin and the old settings.
 
 Copying over the old folder would leave behind files a newer version deleted, and the old
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.8"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.10"`).
 
 What changed, newest first:
 
+- **From before 0.1.10** (0.1.9 was never published, so its changes are here too):
+  - **The check works on a gateway that serves several profiles.** On one
+    (`gateway.multiplex_profiles: true`), earlier versions failed every check with
+    `UnscopedSecretError` (log rows `model_error`): the check's model call ran where Hermes could not
+    tell which profile's credentials to use. A home with one profile did not show it. The fix has a
+    unit test and has not yet been run on such a gateway
+    ([`check.md`](check.md#when-the-log-shows-model_error)). After 3 `model_error` rows in a row,
+    one warning line now goes to Hermes's own log, with the error's class name only.
+  - A new setting, `place`, off unless you switch it on: each new session is given the lessons
+    you kept, as one section of the system prompt ([`place.md`](place.md)). Nothing changes for
+    the check, and nothing is placed until you set `place: "on"` and restart.
+  - With it, `place_sections: 2` adds a second section for the kept lessons the first has no room
+    for ([`place.md`](place.md#when-not-every-kept-lesson-fits)); it is 1 unless you set it. The
+    dry run says how many sections your file needs.
+  - Fixes to `place` before its first release: a session keeps its last good block when the
+    lesson file cannot be read later; comment marks inside a lesson are broken so Hermes's wrapper
+    around the section stays whole; a counter's lesson with no `state` is not placed.
 - **From before 0.1.8:** the check carried the 12 lessons most recently said whatever their kind,
   so in a file with many lessons about replies the lessons about tool calls could be pushed out
   and the check never ran. Now lessons about tool calls take the places first. Run the dry run
@@ -42,7 +72,7 @@ claude plugin update satis-lessons@satis --scope local
 ```
 
 Then start a new session. If the second command says "already at the latest version" and
-`claude plugin list` shows less than 0.1.4, uninstall and install again, then run the install's
+`claude plugin list` shows less than 0.1.6, uninstall and install again, then run the install's
 `claude plugin configure` line again (the third of the three commands near the top of the front
 page, also in [`claude-code.md`](claude-code.md#install-as-a-plugin-the-short-way-watch-only)): the
 install asks for nothing and only prints that the options are not set.
@@ -50,5 +80,13 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.6:** a file it shares with the Hermes plugin (`core.py`) changed with the
+  Hermes side's fix for gateways that serve several profiles; nothing changes in what the Claude
+  Code hooks do.
+- **From before 0.1.5:** when 3 or more lessons wait for your yes (or one was proposed over 14
+  days ago), the session-start block ends with one sentence asking the agent to run
+  `review FILE --sheet` and ask you once, at most once in 7 days when the hook has `--dir`
+  ([`claude-code.md`](claude-code.md)). A file it shares with the Hermes plugin also changed
+  (the Hermes side's new `place` setting).
 - **From before 0.1.4:** its tool-call note reads the lessons in the same order as the Hermes
   check, lessons about tool calls first.

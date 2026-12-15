@@ -14,6 +14,9 @@ the counter use) and nothing else of yours:
   block; the agent places it at the start of the conversation. Whole lessons only, the most
   recently said first, always under the agent's 10,000-character cap (the last line says how
   many older lessons had no room). Nothing is printed when you have no lesson for this agent.
+  When lessons wait for your yes (3 or more, or one proposed over 14 days ago) it ends with one
+  sentence asking the agent to run `review FILE --sheet` and ask you once, at most once in 7 days
+  (the mark `nudged` in `starts.jsonl`; without `--dir` there is no record, so it comes each time).
 - **`pre-tool`** gives a planned tool call a second look against the lessons. Watch-only by
   default: it prints nothing and the call goes on; one line goes to its log. With
   `--mode block` a call the second look would replace is stopped once, with the lessons by

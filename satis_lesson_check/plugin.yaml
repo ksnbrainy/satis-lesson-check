@@ -1,10 +1,11 @@
 name: satis_lesson_check
-version: "0.1.8"
+version: "0.1.10"
 requires_hermes: ">=0.21.6"
 description: >-
   Before a tool call runs, a second look at the planned step with the person's standing lessons
   beside it. Off by default (mode off); observe logs what it would do; block stops the call with a
-  message the model sees. Standard library only.
+  message the model sees. Separately, also off by default (place off): the lessons you kept, given
+  to each new session as one section of the system prompt. Standard library only.
 provides_hooks:
   - pre_tool_call
 config_schema:
@@ -49,6 +50,17 @@ config_schema:
     default: satis_lesson_check
     label: Auxiliary task slot
     description: The model slot the check asks through (auxiliary.<this name> in config.yaml).
+  place:
+    type: str
+    choices: ["off", "on"]
+    default: "off"
+    label: Place kept lessons
+    description: "on: each new session's system prompt gets the lessons you kept (at most 3,800 characters). Needs a restart."
+  place_sections:
+    type: int
+    default: 1
+    label: Sections for kept lessons
+    description: "With place on. 1: one section. 2: a second section of up to 3,800 characters more for the lessons the first has no room for. Any other value is 1. Needs a restart."
   agent:
     type: str
     default: hermes

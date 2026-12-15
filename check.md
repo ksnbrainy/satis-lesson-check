@@ -7,7 +7,7 @@ page, [`README.md`](README.md); the counter and the weekly page are on [`counter
 
 - Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; the manifest says
   so as `requires_hermes`; that floor comes from the manifest and the harness's source and was not
-  run). Tested on Hermes Agent 0.23.6: on 2026-12-14 a real tool call was checked in observe mode on a local model, with no capability granted, and the daily limit and the settings listing were tried.
+  run). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. Verdicts have been seen only from a local model. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: [When the log shows `model_error`](#when-the-log-shows-model_error)); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. No verdict from a hosted provider has been seen.
   Hermes 0.23 refuses a model with a context under 64K for its own agent loop: the harness's
   rule, not the check's; it matters if you run a small local model.
 - Python 3.10 or later (the harness's own). Standard library only; nothing to install.
@@ -122,7 +122,8 @@ the harness refused a model override).
   holds counts and labels only (time, a short hash of the session id, the tool name, the mode, a reason
   code, the number of lessons, the prompt's length, the seconds taken, and on a model error the
   error's class name). Never a lesson, an argument or a
-  message.
+  message. After 3 model errors in a row it also writes one warning line to Hermes's own log, with
+  the error's class name only ([below](#when-the-log-shows-model_error)).
 
 ## Cost
 
@@ -166,3 +167,19 @@ error inside itself and gives up by its own clock first (`timeout_seconds`, 20 b
 than 25). If you have set the harness's limit below 27, set `timeout_seconds` at least 2 seconds under
 it, or a slow model answer would block the call instead of letting it run.
 
+
+## When the log shows `model_error`
+
+A row with `"code": "model_error"` means the check's own model call failed: nothing was checked. In
+`observe` mode the tool call went ahead as it would have anyway; in `block` mode it ran too. The
+row's `"error"` is the error's class name (never its message): that name is the thing to report.
+After 3 `model_error` rows in a row, the plugin also writes one warning line to Hermes's own log
+saying the check has not worked 3 times in a row, with that name; it says so again only after a
+check has worked in between.
+
+**Versions 0.1.9 and earlier fail on every check with `UnscopedSecretError` on a gateway that serves
+several profiles** (`gateway.multiplex_profiles: true`): the check's model call ran where Hermes
+could not tell which profile's credentials to use. A home with one profile did not show it. Update
+to 0.1.10 ([`updating.md`](updating.md#the-hermes-plugin)). The fix has a unit test, and a run on
+such a gateway passed (a scratch home, two profiles, a local model: [what it was tried on](#what-it-needs)). If the rows still say `UnscopedSecretError` after the update, please
+tell us (an issue with the log row is enough; it holds no text of yours).

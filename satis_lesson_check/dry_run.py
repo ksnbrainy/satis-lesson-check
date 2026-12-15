@@ -1,12 +1,15 @@
 """What the lesson check would do with your lesson file, without Hermes and without a model.
 
     python3 dry_run.py --lessons-file FILE [--tool terminal] [--gate tool] [--checks-per-day 200]
-                       [--agent hermes]
+                       [--agent hermes] [--show-block] [--place-sections 2]
 
 Reads the lesson file the way the plugin does and prints counts: how many lessons the check would
-carry, which tools would be checked, and the size of the question one check would send for a made-up
-call. No model call, no connection, nothing written, no lesson text printed. Standard library only.
-It does not read Hermes's `config.yaml`: the gate and the daily limit are the ones given here.
+carry, which tools would be checked, the size of the question one check would send for a made-up
+call, and how many kept lessons a new session would be given with `place: on`. No model call, no
+connection, nothing written, and no lesson text printed unless you ask: `--show-block` prints, on
+your terminal only, the exact block a new session would be given. Standard library only.
+It does not read Hermes's `config.yaml`: the gate, the daily limit and the number of sections
+(`place_sections`, for `--show-block`) are the ones given here.
 """
 
 from __future__ import annotations
@@ -74,6 +77,7 @@ def report(
         + "."
     )
     lines.append(_config_note(gate, checks_per_day, given))
+    lines.extend(place_lines(core, path, agent, headed))
     lessons = core.read_lessons(path, agent=agent)
     lines.append(
         f"The check would carry {len(lessons)} of them "
@@ -145,7 +149,7 @@ def report(
             lines.append("No kept lesson applies to tool calls: the check will not run.")
             lines.append(
                 "Lessons about replies do not open the check; a lesson is about a tool call when it "
-                "has `kind: step` or names a tool."
+                "has `kind: step`, or names a tool and has no `kind`."
             )
     if gate == "all":
         lines.append("Gate 'all': every tool call is checked, one model call each.")
@@ -179,6 +183,88 @@ def report(
     return (0 if checked else 1), lines
 
 
+def place_lines(core: Any, path: Path, agent: str, headed: bool) -> list[str]:
+    """What a new session would be given with `place: on`: counts, never a lesson's text."""
+    if not headed:
+        return [
+            "With `place: on`: nothing would be placed. Only a lesson file "
+            f"({core.LESSON_FORMAT}) is placed; a plain file is read by the check alone."
+        ]
+    try:
+        text, counts = core.place_block(path, agent)
+    except core.PlaceFault:
+        return ["With `place: on`: nothing would be placed (the file cannot be read)."]
+    if not text:
+        return [f"With `place: on`: nothing would be placed (no kept lesson for agent '{agent}' that fits)."]
+    lines = [
+        f"With `place: on` (off unless you set it), a new session's system prompt would be given "
+        f"{counts['lessons']} of the {counts['kept']} lessons kept for agent '{agent}', the most "
+        f"recently said first: {counts['chars']:,} characters (roughly {counts['chars'] // 4:,} "
+        f"tokens, once a session; the limit is {core.PLACE_MAX:,})."
+    ]
+    both = None
+    if counts["left"]:
+        lines.append(
+            f"{counts['left']} kept lessons would be left out for room (the least recently said); "
+            "the block's last line tells the agent how many."
+        )
+        try:
+            _, both = core.place_blocks(path, agent, sections=2)
+        except core.PlaceFault:
+            both = None
+        lines.append(more_line(core, both, counts["left"]))
+    lines.append(sections_line(counts, both))
+    if counts["passed_over"]:
+        lines.append(
+            f"{counts['passed_over']} kept lessons are longer than {core.PLACE_TEXT_MAX} characters "
+            "(or name too many tools) and would not be placed."
+        )
+    if counts["left"]:
+        lines.append(
+            "--show-block prints that block here (with --place-sections 2, both). "
+            "Nothing was placed by this dry run."
+        )
+    else:
+        lines.append("--show-block prints that block here. Nothing was placed by this dry run.")
+    return lines
+
+
+def sections_line(counts: dict[str, int], both: list[dict[str, int]] | None) -> str:
+    """One line: how many sections this file needs for every kept lesson that fits to be placed:
+    1, 2, or more than two (then how many would still be left out with two)."""
+    if not counts["left"]:
+        return "Sections this file needs: 1 (one section holds every kept lesson that can be placed)."
+    second = " (the second is `place_sections: 2`, off unless you set it)"
+    if both is None:
+        return "Sections this file needs: more than 1; the file cannot be read now to say more."
+    if not both[1]["left"]:
+        return f"Sections this file needs: 2{second}."
+    return (
+        f"Sections this file needs: more than two: {both[1]['left']} lessons would still be left out "
+        f"with two{second}."
+    )
+
+
+def more_line(core: Any, both: list[dict[str, int]] | None, left: int) -> str:
+    """One line: what `place_sections: 2` would do with the lessons the first block leaves out
+    (`both`: `place_blocks`'s counts for two sections; `None` when the file could not be read)."""
+    if both is None:
+        return "With `place_sections: 2`: the file cannot be read now; nothing to say of a second section."
+    still = both[1]["left"]
+    if not still:
+        said = f"With `place_sections: 2` a second section would place all {left} of them"
+    else:
+        said = (
+            f"With `place_sections: 2` a second section would place {both[1]['lessons']} of them "
+            f"and {still} would still be left out"
+        )
+    return (
+        f"{said} ({both[1]['chars']:,} more characters, roughly {both[1]['chars'] // 4:,} tokens a session). "
+        f"Two sections use up to {2 * core.PLACE_MAX:,} of the 8,000 characters that all plugins of this "
+        "agent share: another plugin with a section of its own may be left out, or push ours out."
+    )
+
+
 def _config_note(gate: str, checks_per_day: int, given: tuple[str, ...]) -> str:
     """One line: the dry run does not read the Hermes config, so say which values it used."""
     limit = f"a daily limit of {checks_per_day}" if checks_per_day else "no daily limit (0)"
@@ -205,8 +291,20 @@ def main(argv: list[str] | None = None) -> int:
             f"(default: {_core().DEFAULT_CHECKS_PER_DAY}; 0 is no limit)"
         ),
     )
+    parser.add_argument(
+        "--place-sections",
+        type=int,
+        choices=[1, 2],
+        default=1,
+        help="the `place_sections` your config sets, for --show-block (default: 1)",
+    )
     parser.add_argument("--agent", default="hermes")
     parser.add_argument("--history-chars", type=int, default=4000)
+    parser.add_argument(
+        "--show-block",
+        action="store_true",
+        help="print the exact block a new session would be given with `place: on` (your lessons' text)",
+    )
     args = parser.parse_args(argv)
     if args.checks_per_day is not None and args.checks_per_day < 0:
         parser.error("--checks-per-day must be 0 or more")
@@ -221,7 +319,29 @@ def main(argv: list[str] | None = None) -> int:
         given,
     )
     print("\n".join(lines))
+    if args.show_block:
+        print(_shown_block(args.lessons_file, args.agent, args.place_sections))
     return code
+
+
+def _shown_block(lessons_file: str, agent: str, sections: int = 1) -> str:
+    core = _core()
+    try:
+        blocks, _ = core.place_blocks(Path(lessons_file).expanduser(), agent, sections=sections)
+    except core.PlaceFault:
+        blocks = [""]
+    text = blocks[0]
+    if not text:
+        return "\n--show-block: there is no block (nothing would be placed)."
+    head = f"--- the block ({len(text):,} characters), between the two lines ---"
+    shown = f"\n{head}\n{text}--- end of the block ---"
+    if sections == 2:
+        more = blocks[1]
+        if not more:
+            return shown + "\n--show-block: there is no second block (the first holds every lesson it can)."
+        head = f"--- the second block ({len(more):,} characters), between the two lines ---"
+        shown += f"\n{head}\n{more}--- end of the second block ---"
+    return shown
 
 
 if __name__ == "__main__":

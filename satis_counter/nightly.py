@@ -46,7 +46,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import review_exam, session_import, step_exam
@@ -143,7 +143,9 @@ class Counter:
     def proposed_lines(self, most: int = 10) -> list[str]:
         """For a person at a terminal, after a run: what the counter proposes as lessons, in the
         review's words, with how often the person said each, and how to keep or drop them. Printed
-        only; never written to the log. `[]` without `--lessons-file` or with nothing waiting."""
+        only; never written to the log, but for one line saying the sentence about the sheet was
+        given (no text; at most once in 7 days, read back from the log). `[]` without
+        `--lessons-file` or with nothing waiting."""
         if not self.lessons_file:
             return []
         try:
@@ -167,6 +169,15 @@ class Counter:
             )
         if len(rows) > most:
             lines.append(f"  (and {len(rows) - most} more)")
+        log_path = getattr(self, "log_path", None)
+        note = ""
+        with contextlib.suppress(Exception):  # the lines are printed whatever happens here
+            note = review.nudge(Path(self.lessons_file).expanduser(), held, last=_last_nudged(log_path))
+        if note:
+            lines.append(note)
+            if log_path is not None:
+                with contextlib.suppress(OSError):
+                    self.log(NUDGED)
         lines.append(
             f"Keep or drop each: {review.command()} review {shlex.quote(str(self.lessons_file))} "
             f"--dir {shlex.quote(str(self.c))}"
@@ -800,6 +811,22 @@ def main(argv: list[str] | None = None) -> int:
             for line in counter.proposed_lines():
                 print(line)
     return 0
+
+
+NUDGED = "lessons: the sheet was suggested"
+
+
+def _last_nudged(log_path: Path | None) -> date | None:
+    """The day of the log's latest `NUDGED` line; None without one."""
+    if log_path is None:
+        return None
+    latest = None
+    with contextlib.suppress(OSError):
+        for line in Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.endswith(NUDGED):
+                with contextlib.suppress(ValueError):
+                    latest = date.fromisoformat(line[:10])
+    return latest
 
 
 def _on_terminal() -> bool:

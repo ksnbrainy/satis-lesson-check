@@ -3,6 +3,7 @@
     python -m satis_lessons check FILE
     python -m satis_lessons from-counter --dir COUNTER_FOLDER --agent hermes --out FILE [--group agent]
     python -m satis_lessons review FILE [--dir COUNTER_FOLDER] [--list | --keep ID ... --drop ID ...]
+    python -m satis_lessons review FILE [--dir COUNTER_FOLDER] --sheet | --undo
     python -m satis_lessons block FILE [--agent LABEL] [--max-chars N] [--limit N] [--out LESSONS.md]
     python -m satis_lessons crossing FILE [--ask-command "CMD ..."] [--days 7] [--until YYYY-MM-DD]
     python -m satis_lessons same FILE LATER_ID EARLIER_ID
@@ -15,6 +16,9 @@ each proposed lesson and asks keep or drop (`--list` only shows them; `--keep` a
 numbers and ask nothing). With six or more waiting it shows them in piles sorted by rule (said
 more than once; said once; said once long ago) and takes one answer for a pile; a lesson that
 holds a command, an address or a path is always asked about by itself (`--one-by-one`: no piles).
+`--sheet` prints the waiting lessons, marked by rule, for the person's own agent to ask the person
+once (it writes nothing); `--via sheet` goes on the `--keep`/`--drop` line that sheet prints;
+`--undo` takes back the latest batch of keeps and drops.
 `block` prints the kept
 lessons as one plain block to paste into an agent's instructions. `crossing` asks once, through
 your own command, which of the lessons learned lately on one agent say what an earlier lesson of
@@ -54,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--one-by-one", action="store_true")
     review.add_argument("--keep", type=int, nargs="*", default=[])
     review.add_argument("--drop", type=int, nargs="*", default=[])
+    review.add_argument("--sheet", action="store_true")
+    review.add_argument("--undo", action="store_true")
+    review.add_argument("--via", choices=["sheet"])
     block = commands.add_parser("block")
     block.add_argument("file")
     block.add_argument("--agent")
@@ -118,6 +125,25 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{n} warning{'' if n == 1 else 's'}: `check` says which lines")
             return 0
         if args.command == "review":
+            deciding = bool(args.keep or args.drop)
+            if sum((args.list, args.sheet, args.undo, deciding)) > 1:
+                raise s.LessonsError("give one of --list, --sheet, --undo, or --keep/--drop")
+            if args.via and not deciding:
+                raise s.LessonsError("--via goes with --keep or --drop")
+            if args.sheet:
+                print("\n".join(r.sheet(args.file, args.dir, args.group)))
+                return 0
+            if args.undo:
+                back = r.undo(args.file)
+                if back is None:
+                    print("nothing to undo: no batch of keeps and drops is recorded in this file")
+                    return 0
+                print(
+                    f"taken back: {back['back']} lesson{'' if back['back'] == 1 else 's'} waiting again"
+                    + (f"; {back['left']} changed since by hand, left as they are" if back["left"] else "")
+                    + f"; {back['waiting']} waiting in all"
+                )
+                return 0
             if args.list:
                 store = s.read(Path(args.file).expanduser())
                 s.set_back(store)
@@ -136,8 +162,8 @@ def main(argv: list[str] | None = None) -> int:
                             print("\n".join(r.shown(lesson, words.get(lesson["id"]))))
                 print(f"{len(rows)} waiting for your decision")
                 return 0
-            if args.keep or args.drop:
-                print(r.summary(r.decide(args.file, args.keep, args.drop)))
+            if deciding:
+                print(r.summary(r.decide(args.file, args.keep, args.drop, args.via or "by hand")))
                 return 0
             if not (r.terminal() and r.terminal(sys.stdout)):
                 print(

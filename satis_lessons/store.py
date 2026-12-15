@@ -40,6 +40,12 @@ BLOCK_LEAD = (
 #: file without it, a counter's lesson that says `kept` was put there by a model's reading and by
 #: nobody's yes: no reader gives it to an agent (`approved`), and the next write sets it back.
 REVIEW_MARK = "review"
+#: How a kept lesson was kept (`kept_via`): `review --sheet` through the person's own agent, a pile's
+#: one answer or one by one at the terminal, or `--keep` given without `--via`.
+KEPT_VIA = ("sheet", "piles", "single", "by hand")
+#: The header's record of the latest `review` that kept or dropped lessons: what `review --undo` takes
+#: back. One level only: the next batch replaces it.
+BATCH = "last_batch"
 _LABEL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _KEY = re.compile(r"^[!-~]{1,64}$")
@@ -152,7 +158,24 @@ def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
         error('`state` is `kept`, `proposed`, `retired` or {"replaced_by": id}')
     if "origin" in row and row["origin"] not in ORIGINS:
         error("`origin` is `counted`, `reported` or `written`")
+    if "proposed_on" in row and not _is_date(row["proposed_on"]):
+        error("`proposed_on` is a date, YYYY-MM-DD")
+    if "kept_on" in row and not _is_date(row["kept_on"]):
+        error("`kept_on` is a date, YYYY-MM-DD")
+    if "kept_via" in row and row["kept_via"] not in KEPT_VIA:
+        error("`kept_via` is `sheet`, `piles`, `single` or `by hand`")
     return found
+
+
+def _good_batch(batch: Any) -> bool:
+    return (
+        isinstance(batch, dict)
+        and _is_date(batch.get("on"))
+        and all(
+            isinstance(batch.get(key, []), list) and all(_is_int(n) for n in batch.get(key, []))
+            for key in ("kept", "dropped")
+        )
+    )
 
 
 def check_text(content: str) -> tuple[Store | None, list[Problem]]:
@@ -211,6 +234,10 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
             ):
                 problems.append(
                     Problem(n, "error", "`counted_to` maps an agent label to {group: a time in seconds}")
+                )
+            if BATCH in row and not _good_batch(row[BATCH]):
+                problems.append(
+                    Problem(n, "error", f'`{BATCH}` is {{"on": date, "kept": [ids], "dropped": [ids]}}')
                 )
             continue
         found = _check_lesson(row, n)
@@ -472,18 +499,19 @@ def from_counter(
     nights: Iterable[Mapping[str, Any]],
     agent: str,
     group: str = "A",
+    today: date | None = None,
 ) -> tuple[Store, dict[str, int]]:
     """The counter's lessons and repeats brought into the store: (the store, what changed).
 
-    A counter lesson the store has not seen gets the next id, `origin: counted`, `from: agent`,
-    its key (`counter_key`) as `from_key`, and `state: proposed`: it is a model's reading, and no
-    agent is given it until the person keeps it. A file from before that rule is set back first
-    (`set_back`; `changed["set_back"]` says how many). One the store already holds keeps everything a
-    person can edit. One the store has seen and no longer holds was deleted by the person and
-    stays deleted. Repeats are counted once, from the nights that started after the last one
-    already counted for this agent and group (the latest night that gave a correction: a night
-    the counter lists but has not read yet does not move the mark): an entry of `said_again`
-    the person removed or lowered is not put back.
+    A counter lesson the store has not seen gets the next id, `origin: counted`, `from: agent`, its key
+    (`counter_key`) as `from_key`, `state: proposed` and `proposed_on` (`today`): it is a model's
+    reading, and no agent is given it until the person keeps it. A file from before that rule is set
+    back first (`set_back`; `changed["set_back"]` says how many). One the store already holds keeps
+    everything a person can edit. One the store has seen and no longer holds was deleted by the person
+    and stays deleted. Repeats are counted once, from the nights that started after the last one already
+    counted for this agent and group (the latest night that gave a correction: a night the counter lists
+    but has not read yet does not move the mark): an entry of `said_again` the person removed or lowered
+    is not put back.
     """
     if not _is_label(agent):
         raise LessonsError("the agent's label: lower-case letters, digits, `.`, `_`, `-`; at most 32")
@@ -538,6 +566,7 @@ def from_counter(
         if _is_int(night) and (day := _day(start_of.get(night))):
             lesson["learned"] = day
         lesson |= {"from": agent, "from_key": key, "state": "proposed", "origin": "counted"}
+        lesson["proposed_on"] = (today or date.today()).isoformat()
         store.lessons.append(lesson)
         mine[key] = lesson
         next_id += 1
