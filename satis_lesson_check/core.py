@@ -10,7 +10,7 @@ one tool are the same step whatever their arguments; an answer with no JSON obje
 
 Nothing here writes anywhere but the log file the settings name, and one warning line in the harness's
 own log after the check's model call failed 3 times in a row (the error's class name only). The log
-holds counts, labels and sizes only: never a lesson, an argument or a message.
+holds counts, labels, sizes and lesson ids only: never a lesson's text, an argument or a message.
 """
 
 import contextlib
@@ -68,10 +68,16 @@ TIMEOUT_MARGIN = 1.0
 #: The log line's own limit, after the check: the callback ends by `timeout_seconds` + 1.5 s at the latest.
 LOG_TIMEOUT = 0.5
 TURNS_KEPT = 256  # turns whose counts are remembered
+#: The orders `place` can fill its block in (`place_order`): `repeats` (said again most often
+#: first) and `recent` (most recently said first, the only order up to 0.1.10).
+PLACE_ORDERS = ("repeats", "recent")
+DEFAULT_PLACE_ORDER = "repeats"
+#: A lesson's `learned_in`: where it was first said, as a key that names nothing.
+TOPIC_KEY = re.compile(r"(?:job|project):[0-9a-f]{8}\Z")
 PLACE_TIMEOUT = 2.0  # seconds to read the lesson file for a session's block; past it nothing is placed
 #: Model calls the check makes in one local day, counted from its own log; later calls that day run
 #: unchecked (`day_limit`). 0 means no limit.
-DEFAULT_CHECKS_PER_DAY = 200
+DEFAULT_CHECKS_PER_DAY = 40
 LOG_TAIL = 262_144  # bytes of the log read at a time, from its end, to count today's checks
 DAY_RECOUNT = 60.0  # seconds between two counts from the log (another process may share it)
 LESSON_FORMAT = "satis-lessons/1"  # the lesson file this reader knows; any other `format` is refused
@@ -79,6 +85,7 @@ DEFAULT_AGENT = "hermes"  # this agent's label in a lesson file's `scope` and `f
 _LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}\Z")
 #: `model_error` results in a row (no verdict between) after which one warning goes to the harness's log.
 MODEL_ERRORS_WARNED = 3
+LOG_IDS_MAX = 50  # lesson ids one log row holds; past it, <field>_more counts the rest
 log = logging.getLogger(__name__)
 
 
@@ -198,7 +205,10 @@ def _kept_in_scope(
     rows: Sequence[Mapping[str, Any]], agent: str, stated: bool = False
 ) -> list[dict[str, Any]]:
     """A lesson file's kept lessons in `agent`'s scope, in the file's order (`rows[0]` is the header):
-    `id`, `text`, `step`, `tools`, `last` (the latest day it was said) and `from`. The rule of
+    `id`, `text`, `step`, `tools`, `last` (the latest day it was said), `from`, `repeats` (the sum
+    of `n` over the `said_again` entries with a day; an `n` that is not a whole number of 1 or more
+    counts 1), `again` (the latest of those days, `""` when none) and `learned_in` (the key when it
+    reads as `TOPIC_KEY`, else `None`). The rule of
     `_lesson_file_set`, which says why each line is passed over.
 
     With `stated` (the block a session is given, `place_blocks`), a counter's lesson (`origin:
@@ -225,9 +235,15 @@ def _kept_in_scope(
             continue
         days = [row["learned"]] if isinstance(row.get("learned"), str) else []
         again = row.get("said_again")
+        repeats, again_on = 0, ""
         for entry in again if isinstance(again, list) else []:
             if isinstance(entry, dict) and isinstance(entry.get("on"), str):
                 days.append(entry["on"])
+                times = entry.get("n")
+                good = isinstance(times, int) and not isinstance(times, bool) and times >= 1
+                repeats += times if good else 1
+                again_on = max(again_on, entry["on"])
+        topic = row.get("learned_in")
         found.append(
             {
                 "id": number,
@@ -236,12 +252,17 @@ def _kept_in_scope(
                 "tools": tools,
                 "last": max(days, default=""),
                 "from": row.get("from"),
+                "repeats": repeats,
+                "again": again_on,
+                "learned_in": topic if isinstance(topic, str) and TOPIC_KEY.match(topic) else None,
             }
         )
     return found
 
 
-def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int) -> list[dict[str, Any]]:
+def _lesson_file_set(
+    rows: Sequence[Mapping[str, Any]], agent: str, set_max: int, with_id: bool = False
+) -> list[dict[str, Any]]:
     """The set from a lesson file (`satis-lessons/1`; `rows[0]` is its header): kept lessons in this
     agent's scope, at most `set_max`. The check runs before a tool call, so lessons about tool calls
     (`step`) take the places first, the most recently said first among them; lessons about replies
@@ -256,11 +277,15 @@ def _lesson_file_set(rows: Sequence[Mapping[str, Any]], agent: str, set_max: int
     mark in the header) such a lesson says `kept` with nobody's yes behind it, and is passed over. A lesson
     about replies (no tool named, not marked `step`) is in the set but does not open the `tool` gate;
     a `step` lesson that names no tool opens it for every tool.
+
+    Each lesson carries its `id` (the check's log lines name it). `with_id` asks for it explicitly
+    (the dry run's gate report); the output is the same either way.
     """
     chosen: list[tuple[tuple[bool, str, int], dict[str, Any]]] = []
     for row in _kept_in_scope(rows, agent):
         tool: list[str] | None = (row["tools"] or None) if row["step"] else []
-        chosen.append(((row["step"], row["last"], row["id"]), {"text": row["text"], "tool": tool}))
+        lesson = {"id": row["id"], "text": row["text"], "tool": tool}
+        chosen.append(((row["step"], row["last"], row["id"]), lesson))
     chosen.sort(key=lambda pair: pair[0], reverse=True)  # step lessons first, then by last said
     return [lesson for _, lesson in chosen[:set_max]]
 
@@ -332,6 +357,12 @@ def gate_passes(lessons: Sequence[Mapping[str, Any]], tool_name: str) -> bool:
         if named == tool_name or (isinstance(named, list) and tool_name in named):
             return True
     return False
+
+
+def gate_matches(lessons: Sequence[Mapping[str, Any]], tool_name: str) -> list[int]:
+    """The 0-based positions in `lessons` of the lessons that open the `tool` gate for `tool_name`,
+    each by the test of `gate_passes` alone (the dry run's gate report)."""
+    return [index for index, lesson in enumerate(lessons) if gate_passes([lesson], tool_name)]
 
 
 # --- The history, read-only, as `satis session-import` renders it -------------------------------------
@@ -520,6 +551,7 @@ class Settings:
     agent: str = DEFAULT_AGENT
     place: str = "off"
     place_sections: int = 1
+    place_order: str = DEFAULT_PLACE_ORDER
 
 
 def settings_from(values: Mapping[str, Any]) -> Settings:
@@ -538,6 +570,11 @@ def settings_from(values: Mapping[str, Any]) -> Settings:
     with contextlib.suppress(TypeError, ValueError):  # 1 or 2; anything else is read as 1
         if not isinstance(sections, bool) and int(str(sections).strip()) == 2:
             found["place_sections"] = 2
+    order = str(values.get("place_order") or "").strip().lower()
+    if order in PLACE_ORDERS:  # "file" is the old name of today's order; anything else is the default
+        found["place_order"] = order
+    elif order == "file":
+        found["place_order"] = "recent"
     for key in ("lessons_file", "model", "log_file", "state_db"):
         if isinstance(values.get(key), str) and values[key].strip():
             found[key] = values[key].strip()
@@ -777,6 +814,8 @@ class Checker:
             history(events)[-settings.history_chars :], proposed_text(tool_name, args), texts, read["tools"]
         )
         record["prompt_chars"] = len(prompt)
+        with contextlib.suppress(Exception):
+            record.update(_id_fields("lesson_ids", [_log_id(lesson) for lesson in lessons]))
         with self._lock:
             self._day["count"] += 1  # counted before the model is asked: a slow log cannot lose it
         # `timeout_seconds` covers the whole check, the database read included, so the hook ends
@@ -875,6 +914,27 @@ def _hashed(session_id: Any) -> str | None:
     return hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:12]
 
 
+def _log_id(lesson: Mapping[str, Any]) -> int | str | None:
+    """How a log row names a lesson: its `id` in a lesson file; for a line of a plain file, which
+    has no id, a hash of its text (`_hashed`); `None` without either. Never the text."""
+    number = lesson.get("id")
+    if isinstance(number, int) and not isinstance(number, bool):
+        return number
+    text = lesson.get("text")
+    if isinstance(text, str) and text:
+        return _hashed(text)
+    return None
+
+
+def _id_fields(name: str, ids: Sequence[Any]) -> dict[str, Any]:
+    """`{name: the first LOG_IDS_MAX ids}`, and `{name}_more` (how many more) when there are more."""
+    ids = list(ids)
+    fields: dict[str, Any] = {name: ids[:LOG_IDS_MAX]}
+    if len(ids) > LOG_IDS_MAX:
+        fields[f"{name}_more"] = len(ids) - LOG_IDS_MAX
+    return fields
+
+
 # --- The block a new session is given ------------------------------------------------------------------
 
 #: The block's own limit, heading included. The harness leaves out, whole, a section of more than
@@ -893,6 +953,19 @@ PLACE_LEAD_MORE = (
     "Older lessons the person approved, after the ones in the section above, "
     "most recently said first. They hold unless the person says otherwise in this conversation."
 )
+#: The heads and closing word for any order but `recent` (`place_order`).
+PLACE_LEAD_REPEATS = (
+    "Each was read and approved by the person, the ones said again most often first. "
+    "They hold unless the person says otherwise in this conversation."
+)
+PLACE_LEAD_TOPIC = (
+    "Each was read and approved by the person: those first said in this same work first, "
+    "then the ones said again most often. They hold unless the person says otherwise in this conversation."
+)
+PLACE_LEAD_MORE_REPEATS = (
+    "More lessons the person approved, after the ones in the section above, in the same order. "
+    "They hold unless the person says otherwise in this conversation."
+)
 STARTS_LOG = "starts.jsonl"  # beside the check's log: one row for each block built, counts only
 #: Sessions whose last good block a `Placer` remembers, for a lesson file that cannot be read later on.
 PLACE_SESSIONS_KEPT = 64
@@ -903,13 +976,19 @@ class PlaceFault(Exception):
 
 
 def place_block(
-    path: str | Path | None, agent: str = DEFAULT_AGENT, max_chars: int = PLACE_MAX
+    path: str | Path | None,
+    agent: str = DEFAULT_AGENT,
+    max_chars: int = PLACE_MAX,
+    order: str = DEFAULT_PLACE_ORDER,
+    topic: str | None = None,
 ) -> tuple[str, dict[str, int]]:
     """`(the block, counts)` for a new session: the kept lessons of a lesson file
-    (`satis-lessons/1`) in `agent`'s scope, the most recently said first, each whole, in at most
-    `max_chars` characters with the heading. The same lessons, order, heading and line shape as
-    the lesson package's own block (`satis_lessons.block`), built here because the harness's
-    Python has only this folder.
+    (`satis-lessons/1`) in `agent`'s scope, in the order `order` sets (`_ordered`: by default the
+    ones said again most often first; `recent`, the most recently said first), each whole, in at
+    most `max_chars` characters with the heading. With `order="recent"` it is the lesson package's
+    own block (`satis_lessons.block`): the same lessons, order, heading and line shape, built here
+    because the harness's Python has only this folder. `topic` is the session's own key
+    (`TOPIC_KEY`) when a caller knows it; lessons `learned_in` it come first.
 
     The block is `""` when there is nothing to place: no kept lesson for this agent, another
     format, or a plain file (a plain file is the check's and names tools; it has no review).
@@ -927,34 +1006,47 @@ def place_block(
     `PlaceFault` when the file is missing or cannot be read: the caller decides (`Placer` gives
     the session's last good block when it has one, else nothing).
     """
-    blocks, counts = place_blocks(path, agent, max_chars, sections=1)
+    blocks, counts = place_blocks(path, agent, max_chars, sections=1, order=order, topic=topic)
     return blocks[0], counts[0]
 
 
 def place_blocks(
-    path: str | Path | None, agent: str = DEFAULT_AGENT, max_chars: int = PLACE_MAX, sections: int = 1
+    path: str | Path | None,
+    agent: str = DEFAULT_AGENT,
+    max_chars: int = PLACE_MAX,
+    sections: int = 1,
+    ids: list[list[int]] | None = None,
+    order: str = DEFAULT_PLACE_ORDER,
+    topic: str | None = None,
 ) -> tuple[list[str], list[dict[str, int]]]:
-    """`([block, ...], [counts, ...])`, one of each for `sections` sections (1 or 2). The first is
+    """`([block, ...], [counts, ...])`, one of each for `sections` sections (1 or 2), the kept
+    lessons in the order `order` sets (`_ordered`; `topic` as in `place_block`). The first is
     `place_block`'s, byte for byte. The second holds the lessons the first left out for room, in
     the same order, each whole, in at most `max_chars` characters under its own heading
     (`PLACE_TITLE_MORE`); it is `""` when the first left nothing out or holds nothing. Each counts
     has the same keys as `place_block`'s: `lessons`, `other` and `chars` are that block's, `kept`
     and `passed_over` the file's, and `left` what is still left out after this block and the
-    ones before it."""
+    ones before it. When `ids` is a list, one list per section is appended to it: the ids of that
+    block's lessons, in placed order."""
     sections = 2 if sections == 2 else 1
     counts = {"kept": 0, "lessons": 0, "left": 0, "passed_over": 0, "other": 0, "chars": 0}
     if not path:
+        if isinstance(ids, list):
+            ids.extend([] for _ in range(sections))
         return [""] * sections, [dict(counts) for _ in range(sections)]
     try:
         rows = _jsonl(Path(path).expanduser(), first_must_read=True)
     except (OSError, UnicodeDecodeError):
         raise PlaceFault("lesson_file_unreadable") from None
     if not rows or rows[0].get("format") != LESSON_FORMAT:
+        if isinstance(ids, list):
+            ids.extend([] for _ in range(sections))
         return [""] * sections, [dict(counts) for _ in range(sections)]
     kept = _kept_in_scope(rows, agent, stated=True)
-    kept.sort(key=lambda row: (row["last"], row["id"]), reverse=True)
+    kept = _ordered(kept, order, topic)
     counts["kept"] = len(kept)
     fit = []
+    fit_ids: list[int] = []
     for row in kept:
         text = _no_comment_marks(" ".join(row["text"].split()))
         if len(text) > PLACE_TEXT_MAX:
@@ -966,19 +1058,44 @@ def place_blocks(
             continue
         line = f"- [{row['id']}] {text}" + (f" (about: {about})" if about else "")
         fit.append((line, row["from"] not in (None, agent)))
+        fit_ids.append(row["id"])
     blocks: list[str] = []
     all_counts: list[dict[str, int]] = []
     start = 0
-    heads = ((PLACE_TITLE, PLACE_LEAD), (PLACE_TITLE_MORE, PLACE_LEAD_MORE))
+    if order == "recent":
+        heads = ((PLACE_TITLE, PLACE_LEAD), (PLACE_TITLE_MORE, PLACE_LEAD_MORE))
+        left_word = "older"
+    else:
+        lead = PLACE_LEAD_TOPIC if isinstance(topic, str) and TOPIC_KEY.match(topic) else PLACE_LEAD_REPEATS
+        heads = ((PLACE_TITLE, lead), (PLACE_TITLE_MORE, PLACE_LEAD_MORE_REPEATS))
+        left_word = "more"
     for title, lead in heads[:sections]:
         block, taken, other = "", 0, 0
         if not blocks or blocks[-1]:  # a second section only continues a first that holds lessons
-            block, taken, other = _place_part(fit[start:], title, lead, max_chars)
+            block, taken, other = _place_part(fit[start:], title, lead, max_chars, left_word=left_word)
+        if isinstance(ids, list):
+            ids.append(fit_ids[start : start + taken])
         start += taken
         part = counts | {"lessons": taken, "other": other, "left": len(fit) - start, "chars": len(block)}
         blocks.append(block)
         all_counts.append(part)
     return blocks, all_counts
+
+
+def _ordered(kept: list[dict[str, Any]], order: str, topic: str | None) -> list[dict[str, Any]]:
+    """`kept` (rows of `_kept_in_scope`) in the order a block places them. `recent`: the latest day
+    said first, then the higher `id`. Any other order (`repeats`): the most said again first (the
+    sum of `n`), then the one said again most recently, then the lower `id`; when `topic` reads as
+    `TOPIC_KEY`, the lessons `learned_in` it come before all others, in that same order. Never by
+    the day a lesson was learned, proposed or kept."""
+    if order == "recent":
+        return sorted(kept, key=lambda row: (row["last"], row["id"]), reverse=True)
+    rows = sorted(kept, key=lambda row: row["id"])
+    rows.sort(key=lambda row: row["again"], reverse=True)
+    rows.sort(key=lambda row: row["repeats"], reverse=True)
+    if isinstance(topic, str) and TOPIC_KEY.match(topic):
+        rows.sort(key=lambda row: row["learned_in"] != topic)
+    return rows
 
 
 def _no_comment_marks(text: str) -> str:
@@ -990,10 +1107,11 @@ def _no_comment_marks(text: str) -> str:
 
 
 def _place_part(
-    fit: Sequence[tuple[str, bool]], title: str, lead: str, max_chars: int
+    fit: Sequence[tuple[str, bool]], title: str, lead: str, max_chars: int, *, left_word: str = "older"
 ) -> tuple[str, int, int]:
     """`(block, lessons in it, of those learned on another agent)`: the first of `fit` that fit
-    whole under `title` and `lead`, and a closing line when any is left out."""
+    whole under `title` and `lead`, and a closing line when any is left out (`left_word` names
+    them: `older` for the `recent` order, `more` for any other)."""
     if not fit:
         return "", 0, 0
     lines = [title, "", lead, ""]
@@ -1012,7 +1130,7 @@ def _place_part(
         return "", 0, 0
     if left:
         s = "" if left == 1 else "s"
-        lines.append(f"({left} older lesson{s} left out: no room)")
+        lines.append(f"({left} {left_word} lesson{s} left out: no room)")
     block = "\n".join(lines) + "\n"
     if len(block) > max_chars:  # cannot happen by the arithmetic above; never hand over too much
         return "", 0, 0
@@ -1022,8 +1140,8 @@ def _place_part(
 class Placer:
     """What the harness calls to get the block for a session's system prompt: once for a new
     session and again after a compaction. The lesson file is read afresh each time. One row a
-    call goes to `starts.jsonl` beside the check's log: the time, a code and counts, never a
-    lesson's text. Nothing is asked of a model and nothing is sent anywhere.
+    call goes to `starts.jsonl` beside the check's log: the time, a code, counts and the placed
+    lessons' ids, never a lesson's text. Nothing is asked of a model and nothing is sent anywhere.
 
     `""` (nothing placed) when `place` is not `on`, no lesson file is set, or no kept lesson is
     for this agent.
@@ -1054,7 +1172,7 @@ class Placer:
         self.log_file = Path(check_log).expanduser().with_name(STARTS_LOG) if check_log else None
         #: session hash -> (the last block built for it, its counts); the oldest leaves first.
         #: Never holds a key for "no session id".
-        self._last: dict[str, tuple[str, dict[str, int]]] = {}
+        self._last: dict[str, tuple[str, dict[str, Any]]] = {}
         self._lock = threading.Lock()
 
     def __call__(self, info: Any = None, *_: Any, **__: Any) -> str:
@@ -1066,17 +1184,34 @@ class Placer:
                 info.get("session_id") if isinstance(info, Mapping) else getattr(info, "session_id", None)
             )
         key = _hashed(session)
-        row: dict[str, Any] = {"agent": self.settings.agent, "session": key, "section": self.section}
+        row: dict[str, Any] = {
+            "agent": self.settings.agent,
+            "session": key,
+            "section": self.section,
+            "order": self.settings.place_order,
+            "topic": False,
+        }
         text = ""
         try:
+            placed: list[list[int]] = []
             blocks, all_counts = call_with_timeout(
-                lambda: place_blocks(self.settings.lessons_file, self.settings.agent, sections=self.section),
+                lambda: place_blocks(  # the harness hands the placer no job or folder; see place.md
+                    self.settings.lessons_file,
+                    self.settings.agent,
+                    sections=self.section,
+                    ids=placed,
+                    order=self.settings.place_order,
+                ),
                 PLACE_TIMEOUT,
             )
             text, counts = blocks[-1], all_counts[-1]
-            row.update(counts, code="placed" if text else "nothing_to_place")
+            logged: dict[str, Any] = dict(counts)
+            if text:
+                with contextlib.suppress(Exception):
+                    logged.update(_id_fields("placed_ids", placed[-1]))
+            row.update(logged, code="placed" if text else "nothing_to_place")
             if key is not None:
-                self._remember(key, text, counts)
+                self._remember(key, text, logged)
         except KeyboardInterrupt:
             raise
         except BaseException as error:
@@ -1101,7 +1236,7 @@ class Placer:
             call_with_timeout(lambda: self._log(row), LOG_TIMEOUT)
         return text
 
-    def _remember(self, key: str, text: str, counts: Mapping[str, int]) -> None:
+    def _remember(self, key: str, text: str, counts: Mapping[str, Any]) -> None:
         with self._lock:
             self._last.pop(key, None)
             while len(self._last) >= PLACE_SESSIONS_KEPT:

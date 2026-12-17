@@ -2,8 +2,10 @@
 
 Line 1 is the header, `{"format": "satis-lessons/1", ...}`; every further non-empty line is one
 lesson, a JSON object with at least `id` and `text`. The file is the person's: they may edit it by
-hand. So this module never rewrites a line it has no reason to touch (an untouched lesson is
-written back byte for byte), never changes what a person can edit (`text`, `kind`, `tool`, `scope`,
+hand. So this module never rewrites a line it has no reason to touch: only the header is written
+again; every empty line stays where it was, as it was; an untouched lesson is written back byte for
+byte, in its place, and a new one goes after the last line. It never changes a lesson in the
+person's own words (`own_words`), never changes what a person can edit (`text`, `kind`, `tool`, `scope`,
 `state`) on a lesson that is already in the file, never brings back a lesson the person deleted,
 and refuses to write over a file it cannot read or that changed while it worked.
 
@@ -76,6 +78,8 @@ class Store:
     _raw: dict[int, tuple[str, dict[str, Any]]] = field(default_factory=dict, repr=False)
     #: the file's bytes as they were read: a write is refused when the file is no longer these
     _source: bytes | None = field(default=None, repr=False)
+    #: the file's lines in order: ("header", None), ("blank", the line as it was), ("lesson", id)
+    _layout: list[tuple[str, Any]] = field(default_factory=list, repr=False)
 
 
 def _is_int(value: Any) -> bool:
@@ -162,6 +166,10 @@ def _check_lesson(row: Mapping[str, Any], n: int) -> list[Problem]:
         error("`proposed_on` is a date, YYYY-MM-DD")
     if "kept_on" in row and not _is_date(row["kept_on"]):
         error("`kept_on` is a date, YYYY-MM-DD")
+    if "learned_in" in row and not (
+        isinstance(row["learned_in"], str) and re.match(r"(?:job|project):[0-9a-f]{8}\Z", row["learned_in"])
+    ):
+        error("`learned_in` is `job:` or `project:` and 8 hex digits")
     if "kept_via" in row and row["kept_via"] not in KEPT_VIA:
         error("`kept_via` is `sheet`, `piles`, `single` or `by hand`")
     return found
@@ -185,11 +193,16 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
     lessons: list[dict[str, Any]] = []
     raw: dict[int, tuple[str, dict[str, Any]]] = {}
     lines_of: dict[int, int] = {}
+    layout: list[tuple[str, Any]] = []
     # Split on the line feed only: `str.splitlines` also breaks on U+2028 and its kin, which JSON
-    # allows inside a sentence.
-    for n, line in enumerate(content.split("\n"), 1):
-        line = line.rstrip("\r")
+    # allows inside a sentence. The empty string after a final line feed is not a line.
+    parts = content.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    for n, original in enumerate(parts, 1):
+        line = original.rstrip("\r")
         if not line.strip():
+            layout.append(("blank", original))
             continue
         try:
             row = json.loads(line)
@@ -205,6 +218,7 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
             continue
         if header is None:
             header = row
+            layout.append(("header", None))
             named = row.get("format")
             if named != FORMAT:
                 newer = isinstance(named, str) and named.startswith(FAMILY)
@@ -249,7 +263,8 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
                 )
                 continue
             lines_of[row["id"]] = n
-            raw[row["id"]] = (line, json.loads(line))
+            raw[row["id"]] = (original, json.loads(line))
+            layout.append(("lesson", row["id"]))
         lessons.append(row)
     if header is None:
         problems.append(
@@ -277,7 +292,7 @@ def check_text(content: str) -> tuple[Store | None, list[Problem]]:
         )
     if any(p.level == "error" for p in problems):
         return None, problems
-    return Store(header=header, lessons=lessons, _raw=raw), problems
+    return Store(header=header, lessons=lessons, _raw=raw, _layout=layout), problems
 
 
 def read(path: str | Path) -> Store:
@@ -309,6 +324,13 @@ def scope_of(lesson: Mapping[str, Any]) -> str | list[str]:
     if kind_of(lesson) == "step" and lesson.get("from"):
         return [lesson["from"]]
     return "all"
+
+
+def own_words(lesson: Mapping[str, Any]) -> bool:
+    """Whether the lesson is in the person's own words: its `origin` is `written` or left out (rule 8
+    of the format page). Our tools change only the lessons they wrote (`counted`, `reported`): such a
+    lesson is never offered, kept, dropped, joined or given a repeat by them."""
+    return lesson.get("origin", "written") == "written"
 
 
 def kept(lesson: Mapping[str, Any]) -> bool:
@@ -378,6 +400,18 @@ def select(
     return chosen if limit is None else chosen[:limit]
 
 
+def said_no(store: Store, agent: str) -> list[dict[str, Any]]:
+    """The lessons the person said no to (`state` exactly `retired`) in this agent's scope, most
+    recently said first (the file has no day of dropping; the day last said stands in)."""
+    chosen = [
+        lesson
+        for lesson in store.lessons
+        if lesson.get("state") == "retired" and ((scope := scope_of(lesson)) == "all" or agent in scope)
+    ]
+    chosen.sort(key=lambda lesson: (last_said(lesson), lesson["id"]), reverse=True)
+    return chosen
+
+
 def block(
     store: Store, agent: str | None = None, max_chars: int | None = None, limit: int | None = None
 ) -> str:
@@ -423,7 +457,10 @@ def _repository_above(path: Path) -> Path | None:
 
 
 def write(path: str | Path, store: Store, allow_repository: bool = False) -> None:
-    """The file, written whole and at once (mode 600). An untouched lesson keeps its line as it was.
+    """The file, written whole and at once (mode 600), in the order it was read: only the header is
+    written again; every empty line stays where it was, as it was; an untouched lesson keeps its line
+    byte for byte (its `\r` too); a changed lesson is written as JSON in its place, ending with a line
+    feed; a new lesson goes after the last line. A store made new is written header first.
 
     Refused when the file is no longer what `read` saw (someone saved an edit meanwhile), or
     when the store was made new and a file is now there.
@@ -437,10 +474,25 @@ def write(path: str | Path, store: Store, allow_repository: bool = False) -> Non
     ids = [lesson["id"] for lesson in store.lessons]
     header = dict(store.header) | {"format": FORMAT}
     header["next_id"] = max([header.get("next_id", 1), *(i + 1 for i in ids)])
-    lines = [json.dumps(header, ensure_ascii=False)]
-    for lesson in store.lessons:
+    by_id = {lesson["id"]: lesson for lesson in store.lessons}
+
+    def line_of(lesson: dict[str, Any]) -> str:
         was = store._raw.get(lesson["id"])
-        lines.append(was[0] if was and was[1] == lesson else json.dumps(lesson, ensure_ascii=False))
+        return was[0] if was and was[1] == lesson else json.dumps(lesson, ensure_ascii=False)
+
+    lines = []
+    placed: set[int] = set()
+    if not store._layout:
+        lines.append(json.dumps(header, ensure_ascii=False))
+    for what, value in store._layout:
+        if what == "header":
+            lines.append(json.dumps(header, ensure_ascii=False))
+        elif what == "blank":
+            lines.append(value)
+        elif value in by_id:  # a lesson no longer in the store is left out (no writer does that)
+            lines.append(line_of(by_id[value]))
+            placed.add(value)
+    lines.extend(line_of(lesson) for lesson in store.lessons if lesson["id"] not in placed)
     content = "\n".join(lines) + "\n"
     checked, problems = check_text(content)
     if checked is None:
@@ -460,6 +512,7 @@ def write(path: str | Path, store: Store, allow_repository: bool = False) -> Non
             raise LessonsError(f"{path} changed while this ran; nothing written. Run it again.")
         os.replace(temporary, path)
         store._source = content.encode("utf-8")
+        store._raw, store._layout = checked._raw, checked._layout
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
@@ -511,7 +564,10 @@ def from_counter(
     and stays deleted. Repeats are counted once, from the nights that started after the last one already
     counted for this agent and group (the latest night that gave a correction: a night the counter lists
     but has not read yet does not move the mark): an entry of `said_again` the person removed or lowered
-    is not put back.
+    is not put back. A correction the review folded into a lesson the person said no to (`said_no`,
+    that lesson's id in this file) is counted the same way on that lesson (`changed["said_no"]`), but
+    a lesson in the person's own words is not changed. No repeat is noted on a lesson in the person's
+    own words (`own_words`) either: the person may have typed its `from_key`.
     """
     if not _is_label(agent):
         raise LessonsError("the agent's label: lower-case letters, digits, `.`, `_`, `-`; at most 32")
@@ -573,22 +629,36 @@ def from_counter(
         changed["added"] += 1
 
     again: dict[str, dict[str, int]] = {}  # key -> day -> how often, from nights not yet counted
+    # A correction the review folded into a lesson the person said no to (`said_no`, the file's id):
+    # counted like a repeat, on that lesson.
+    by_id = {row["id"]: row for row in store.lessons if _is_int(row.get("id"))}
+    folded: dict[int, dict[str, int]] = {}
     corrected: set[int] = set()
     for row in corrections:
-        number, night = row.get("repeats"), row.get("night")
+        number, night, said = row.get("repeats"), row.get("night"), row.get("said_no")
         if _is_int(night):
             corrected.add(night)
-        if not _is_int(number) or not _is_int(night) or night not in start_of:
+        if not _is_int(night) or night not in start_of:
             continue
-        start, key = start_of[night], key_of.get(number)
-        if key is None or (mark is not None and start <= mark) or not (day := _day(start)):
+        start = start_of[night]
+        if (mark is not None and start <= mark) or not (day := _day(start)):
+            continue
+        if _is_int(said):
+            if said in by_id:
+                folded.setdefault(said, {})
+                folded[said][day] = folded[said].get(day, 0) + 1
+            continue
+        if not _is_int(number) or (key := key_of.get(number)) is None:
             continue
         again.setdefault(key, {})
         again[key][day] = again[key].get(day, 0) + 1
-    for key, days in again.items():
-        if key not in mine:
-            continue  # the person deleted that lesson
-        lesson = mine[key]
+    # A lesson the store no longer holds was deleted; one in the person's own words is not changed.
+    targets = [(mine[key], days) for key, days in again.items() if key in mine and not own_words(mine[key])]
+    for said, days in folded.items():
+        changed["said_no"] = changed.get("said_no", 0) + sum(days.values())
+        if not own_words(by_id[said]):
+            targets.append((by_id[said], days))
+    for lesson, days in targets:
         entries = [dict(entry) for entry in lesson.get("said_again", [])]
         for day, count in sorted(days.items()):
             entry = next((e for e in entries if e["on"] == day and e.get("agent") == agent), None)

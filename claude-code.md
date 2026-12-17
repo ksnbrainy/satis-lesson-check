@@ -160,6 +160,12 @@ hash of the session id: never a lesson, an argument or a message) and `state.jso
 counts). Leave `onFailure` unset: the agent's default lets a call go on when a hook fails,
 and this hook is built on the same rule.
 
+Since 0.1.11 a row where the model was asked also holds `lesson_ids`: the ids of the lessons sent
+to it, in the order sent. A row for a placed block holds `placed_ids`: the ids of the lessons in
+that block, in order. Both are ids, never text: a lesson's `id` in a lesson file; for a line of a
+plain file, which has no id, a 12-character hash of its text. At most 50 a row; `lesson_ids_more`
+or `placed_ids_more` counts the rest.
+
 **To take the hooks out:** delete the two entries from that `settings.json` (or the file, if you
 made it for this). They stop with the next session; nothing else was installed. The `--dir`
 folder holds only the logs named above and can then go to the Trash. Your lesson file is yours
@@ -192,7 +198,7 @@ it. Tried once in a real scratch session (two made-up entries; the agent quoted 
 ## One page for several agents
 
 `session-start` takes `--dir` too (the same folder): it then adds one line a session to
-`starts.jsonl` there (the time, how many lessons were placed, how many of them were learned on
+`starts.jsonl` there (the time, how many lessons were placed, their ids, how many of them were learned on
 another agent; never a lesson). With a counter folder for each agent,
 
 ```

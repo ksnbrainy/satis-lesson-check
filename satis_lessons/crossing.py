@@ -10,7 +10,8 @@ other agents, asks one model once, and takes back pairs of lesson numbers only.
 - A pair is a proposal ("these two may be the same lesson"). It is noted, by number, in
   `<lesson file>.crossings.jsonl`. It becomes a count only when the person confirms it with
   `same`: the newer lesson then stands as replaced by the older one, and the older one notes that
-  it was said again on the other agent that day.
+  it was said again on the other agent that day. A lesson in the person's own words is never
+  joined: `same` refuses it and a pair that holds one is not listed.
 - The lesson file is not changed by the ask. Neither the question nor the answer is stored; the
   note holds numbers, days and counts, never a lesson's text.
 - A lesson is asked about once. One that found no partner is not asked about again.
@@ -209,7 +210,8 @@ def ask(
 
 
 def proposals(held: s.Store, notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The noted pairs still open: both lessons in the file and kept, on different agents."""
+    """The noted pairs still open: both lessons in the file and kept, on different agents, and neither
+    in the person's own words (`store.own_words`: `same` refuses such a pair)."""
     by_id = {row["id"]: row for row in held.lessons}
     out, done = [], set()
     for note in notes:
@@ -220,6 +222,8 @@ def proposals(held: s.Store, notes: list[dict[str, Any]]) -> list[dict[str, Any]
             if new is None or old is None or tuple(pair) in done or not (s.kept(new) and s.kept(old)):
                 continue
             if not new.get("from") or not old.get("from") or new["from"] == old["from"]:
+                continue
+            if s.own_words(new) or s.own_words(old):
                 continue
             done.add(tuple(pair))
             out.append(
@@ -265,6 +269,12 @@ def same(lessons_file: str | Path, new_id: int, old_id: int) -> dict[str, Any]:
     new, old = by_id.get(new_id), by_id.get(old_id)
     if new is None or old is None or new_id == old_id:
         raise s.LessonsError("give two different lesson numbers that are in the file")
+    for number, lesson in ((new_id, new), (old_id, old)):
+        if s.own_words(lesson):
+            raise s.LessonsError(
+                f"lesson {number} is in the person's own words (its `origin` is `written` or left out): "
+                "no tool changes it; nothing written"
+            )
     if not s.kept(new) or not s.kept(old):
         raise s.LessonsError("both lessons must be kept ones; nothing written")
     if not _earlier(old, new) if new.get("learned") else old_id > new_id:

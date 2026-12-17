@@ -30,6 +30,7 @@ SETTINGS = (
     "agent",
     "place",
     "place_sections",
+    "place_order",
 )
 #: Environment variable names read when the plugin's config has no value for a setting.
 ENV = {key: "SATIS_LESSON_CHECK_" + key.upper() for key in SETTINGS}

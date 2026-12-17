@@ -1,19 +1,36 @@
 # Satis lesson check for Hermes Agent and Claude Code
 
-**For people who run Hermes Agent or Claude Code and have corrected their agent on the same thing
-twice.** It proposes each correction as a one-sentence lesson in a file on your own machine, puts the
-lessons you keep in front of the agent again (a second look before each tool call on Hermes; a block
-at the start of each session on Claude Code and, switched on, on Hermes), and prints a weekly page of counts: how often you corrected the
-agent, and how often it was a mistake you had corrected before.
+**See where your Hermes agent's tokens went, on one screen.** One command reads the agent's own
+files and prints the last 14 days: tokens per plan, split by who asked (you typing, agents working
+for agents, scheduled jobs, background calls) over the last 3 days; any agent its plan refuses now,
+with what keeps retrying against a used-up plan (its tasks and its jobs that ran in the last day) and
+how to stop it; and at most three changes that keep what the agents do, such as a pre-check for a
+scheduled job whose runs mostly said nothing. No model call, nothing sent, nothing written, no
+plugin; Python 3.12 or later:
 
-The top of that page, from [`sample-receipt.txt`](sample-receipt.txt). **The numbers are made up**: no
-agent and no person is behind them, and the fall between the two weeks promises nothing. The format is
-the real one, printed by the real code:
+```sh
+git clone https://github.com/satis-research/satis-lesson-check
+cd satis-lesson-check
+python3.12 -m satis_counter.where --home ~/.hermes
+```
+
+Job and profile names are printed only with `--with-text`. A sample page, what it reads and every
+option: [Where the tokens went](counter.md#where-the-tokens-went).
+
+**Second, the lessons: for people who run Hermes Agent or Claude Code and have corrected their
+agent on the same thing twice.** It proposes each correction as a one-sentence lesson in a file on
+your own machine, puts the lessons you keep in front of the agent again (a second look before each
+tool call on Hermes; a block at the start of each session on Claude Code and, switched on, on
+Hermes), and prints a weekly page of counts: how often you corrected the agent, and how often it was
+a mistake you had corrected before.
+
+The top of that page, from [`sample-receipt.txt`](sample-receipt.txt) (`python3.12 -m satis_counter.sample`,
+in the folder cloned above, prints it whole: no model call, no agent read, nothing kept). **The numbers
+are made up**: no agent and no person is behind them, and the fall between the two weeks promises
+nothing. The format is the real one, printed by the real code:
 
 ```
 Weekly receipt: sample-agent, 2027-01-11 to 2027-01-17 (7 days)
-Counts and dates only.
-
 Corrections
   stretches of work in these days: 7; reviewed so far: 7
   times the person corrected the agent: 6 (0.9 a stretch)   (the 7 days before: 11 in 7 stretches, 1.6 a stretch)
@@ -26,22 +43,11 @@ Status: **an early release for testers.** Everything is off until you turn it on
 starts watch-only: it logs and counts, it stops nothing. The page says how often a lesson was given
 and how often a mistake came back; it does not say the lessons helped.
 
-**See the whole page in two minutes, nothing installed** (Python 3.12 or later; no model call, no agent
-read, nothing kept; without Python, [`sample-receipt.txt`](sample-receipt.txt) is the same page):
-
-```sh
-git clone https://github.com/satis-research/satis-lesson-check
-cd satis-lesson-check
-python3.12 -m satis_counter.sample
-```
-
 **Then, the shortest way in:**
 
 - **Hermes Agent, your own counts:** two more commands, in
   [Try it in five minutes](#try-it-in-five-minutes-watch-only) just below. The first night reads your
-  10 latest chats and takes a few minutes (under a minute on two short chats; at most 16 model calls,
-  on your own Claude sign-in), so the page has your own counts on it the same day. It is a week's page
-  after a week of nights.
+  10 latest chats (a few minutes; at most 16 model calls, on your own Claude sign-in).
 - **Hermes Agent, the check before a tool call:** copy one folder and add eight lines to your profile's
   `config.yaml`:
   [The check before a tool call](#the-check-before-a-tool-call-hermes-agent). It starts in `observe` mode, which only logs what it would have done.
@@ -56,16 +62,12 @@ python3.12 -m satis_counter.sample
 
   The lesson file is one you write ([`lesson-format.md`](lesson-format.md)) or one the counter writes
   from Claude Code's own stored sessions:
-  [Counting a second agent: Claude Code](counter.md#counting-a-second-agent-claude-code-early). The Claude Code
-  side is the newest: the hooks and the plugin install were each tried once, by us.
+  [Counting a second agent: Claude Code](counter.md#counting-a-second-agent-claude-code-early).
 
 **What it never sends.** Nothing goes to us: there is no Satis server, no telemetry and no account.
-The model calls it makes go through your own model access (your Hermes profile's model for the check,
-your own Claude sign-in for the nightly review) and hold parts of your sessions and your lessons, as
-[What it sends where](#what-it-sends-where) lists. The Claude Code hooks make no model call and use no
-network. The weekly page holds counts and dates only. The counter's folder holds text from your chats
-and stays on your machine. To remove what the counter made, delete that folder, your lesson file if you
-asked for one (`--lessons-file`), and the cron line if you added it; [Removing it](#removing-it) has the whole list.
+The model calls it makes go through your own model access and hold parts of your sessions and your
+lessons ([What it sends where](#what-it-sends-where)); the token page and the Claude Code hooks make
+none. To take all of it out: [Removing it](#removing-it).
 
 **Nothing a model wrote reaches your agent without your yes.** The nightly review is a model's reading
 of your chats, and a chat can hold text you never meant as a correction (a pasted page, a tool's
@@ -115,11 +117,6 @@ ago) and one answer decides a pile, such as `k` or `k except 3 7`; a lesson that
 address or a path is always asked about by itself. **A proposed lesson is given to no agent and checked on no call until you keep it.** If the
 lessons are not what you told your agent, that is the first thing we would like to hear.
 
-In the counts, the line to read is the one with "corrections": how many times you corrected the
-agent, how many lessons were found, and how many corrections said an earlier lesson again. (A
-"night" there is one stretch of chats with no pause over four hours; "night done" means everything
-waiting was read, and any other ending names its reason.)
-
 To let it run every night, add the cron line from
 [The nightly counter](counter.md#the-nightly-counter) (cron needs full paths). After a week, command
 3 prints your page. It holds counts and dates only, so you can share it as it is; that page is all we
@@ -134,8 +131,8 @@ what it would have done.
 1. Copy the folder `satis_lesson_check/` into your profile's plugins folder:
    `<hermes home>/plugins/satis_lesson_check/` (the default home is `~/.hermes`; a named profile's is
    `~/.hermes/profiles/<name>/`). It needs Hermes Agent 0.21.6 or later (by its manifest and the
-   harness's source; not run there). Verdicts so far: only on 0.23.6 and only from a local model, none from a hosted provider. On a gateway serving several profiles,
-   0.1.9 and earlier failed every check ([fixed in 0.1.10](check.md#when-the-log-shows-model_error); a run on a scratch gateway with two profiles passed). A copied folder needs nothing more: `hermes plugins adopt` is
+   harness's source; not run there). Verdicts so far: only on 0.23.6; from a local model on scratch homes, and on 2026-12-14 the first 3 from a hosted provider, on one real agent ([counts](check.md#what-it-needs)). On a gateway serving several profiles,
+   0.1.9 and earlier failed every check ([fixed in 0.1.10](check.md#when-the-log-shows-model_error); a run on a scratch gateway with two profiles passed, and that real agent's checks work since the update). A copied folder needs nothing more: `hermes plugins adopt` is
    for a git clone and says "nothing to adopt" here. Hermes 0.23 refuses a model with a context
    under 64K for its own agent loop (it matters with a small local model). The plugin declares no
    capability and needs none ([`check.md`](check.md#capabilities-hermes-023-and-later)).
@@ -182,7 +179,7 @@ To stop it: `mode: "off"` (keep the quotes, the safe spelling), or remove it fro
 (about $0.30 to $0.60 per 100 agent steps on our agent, at list prices read on 2026-12-12; unless
 you set the auxiliary slot it is asked of your agent's own main model:
 [a cheaper model for the check](check.md#a-cheaper-model-for-the-check) has the lines to paste;
-at most 3 checks a turn and 200 a day) and what
+at most 3 checks a turn and 40 a day) and what
 happens when it fails (the call runs): [`check.md`](check.md). **Lessons about replies** reach a
 Hermes agent another way: `place: "on"` gives each new session the lessons you kept ([`place.md`](place.md)).
 
@@ -243,13 +240,9 @@ What is written: the counter's folder (text from your chats; readable by you onl
 Your data and settings stay where they are. What changed in each version: [`updating.md`](updating.md).
 
 - **This folder:** `git pull` in your clone (or download it again).
-- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.10"`): move the
-  old folder out of `plugins/` (never beside the new one), copy the new one, restart ([how](updating.md#the-hermes-plugin)):
-
-  ```sh
-  mv <hermes home>/plugins/satis_lesson_check ~/.Trash/satis_lesson_check.$(date +%Y%m%d-%H%M%S)
-  cp -R satis_lesson_check <hermes home>/plugins/satis_lesson_check
-  ```
+- **Hermes plugin** (a copy; `plugin.yaml` in it says what is installed, now `version: "0.1.11"`): move the
+  old folder out of `plugins/` (never beside the new one), copy the new one, restart:
+  [the commands](updating.md#the-hermes-plugin).
 - **Claude Code plugin:** `claude plugin marketplace update satis`, then
   `claude plugin update satis-lessons@satis --scope local`, then a new session.
 
@@ -281,7 +274,7 @@ lesson file. (Every `python -m ...` command on these pages is run from inside th
 |---|---|
 | [`counter.md`](counter.md) | the nightly counter (options, caps, cron, failures); your lesson file; the weekly receipt; what the agent cost; counting Claude Code; several agents on one page; the about file |
 | [`updating.md`](updating.md) | moving to a newer version: the steps, and what changed in each |
-| [`check.md`](check.md) | the Hermes check: the lessons file, what it can notice, settings, what it sends, cost, failure |
+| [`check.md`](check.md) | the Hermes check: the lessons file, what it can notice, settings, what it sends, what all three parts cost in tokens, failure |
 | [`place.md`](place.md) | kept lessons at the start of a Hermes session: what is placed, the limit, how to see it happened |
 | [`satis_lesson_check/README.md`](satis_lesson_check/README.md) | the plugin's own page, as a Hermes plugin catalog shows it |
 | [`claude-code.md`](claude-code.md) | the two Claude Code hooks, the plugin install, what each writes where |
@@ -290,6 +283,12 @@ lesson file. (Every `python -m ...` command on these pages is run from inside th
 | [`SECURITY.md`](SECURITY.md) | reporting a vulnerability in private; what is in scope |
 
 ## Feedback
+
+**If you ran the token page, what we would like back.** Three things, no page needed: was the total
+close to what your provider shows; was any line wrong or hard to understand; and did you change
+anything after reading it (which cut, and what the next week's page showed). If you paste the page
+into an issue, leave `--with-text` off: it then holds counts, plan names, model names and short job
+and task ids, never a job's name, a profile's name, a prompt or a message.
 
 **After a week, what we would like back.** Run `python -m satis_counter.receipt --dir <your counter
 folder>` and paste the page it prints into an issue on this repository (leave `--with-text` off). The

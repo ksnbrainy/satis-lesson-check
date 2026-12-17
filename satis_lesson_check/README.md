@@ -12,17 +12,18 @@ run this command", a rule-based hook is the better tool; this one is for lessons
 ("ask before you delete outside the project", "run the tests before you say it works"). The other
 half of the add-on, the nightly counter, counts how often you had to say a lesson again.
 
-Needs Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; by the manifest and the harness's source, not run there). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. Verdicts have been seen only from a local model. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: "When the log shows `model_error`" in `check.md`, one folder up); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. No verdict from a hosted provider has been seen. Hermes 0.23 refuses a model with a context under 64K for its own agent loop; that is the harness's rule, not the check's, and it matters if you run a small local model.
+Needs Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; by the manifest and the harness's source, not run there). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: "When the log shows `model_error`" in `check.md`, one folder up); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. On 2026-12-14 that real agent (Hermes 0.23.6, one gateway serving several profiles, a hosted provider) was updated to 0.1.10: its check log since the update has 19 rows, 16 `gate_skip` (a step the check does not look at), 3 verdicts (all `same`) and no `model_error`. Those 3 are the only verdicts seen from a hosted provider so far. Hermes 0.23 refuses a model with a context under 64K for its own agent loop; that is the harness's rule, not the check's, and it matters if you run a small local model.
 Standard library only. Install, the lessons file, what it costs and what was measured: the add-on's README, one
 folder up (the repository's front page).
 
 ## Kept lessons at the start of a session (`place`, off by default)
 
 Separately from the check: with `place: "on"`, each new session's system prompt gets the lessons
-you kept, most recently said first, as one section of at most 3,800 characters (whole lessons;
+you kept, in the order `place_order`
+sets (by default the ones said again most often first), as one section of at most 3,800 characters (whole lessons;
 a last line says how many were left out). Only kept lessons of a lesson file (`satis-lessons/1`)
 are placed. No model call. One row for each block goes to `starts.jsonl` beside the check's log:
-a code and counts, never a lesson's text. Switching it on or off needs a restart.
+a code, counts and the placed lessons' ids, never a lesson's text. Switching it on or off needs a restart.
 `dry_run.py --show-block` prints the exact block on your terminal. **Run once on a real Hermes
 0.23.6, by us:** on a scratch profile (one profile in its home) with a made-up file of 44 lessons, 41 kept, the agent's
 turns scripted by a small local proxy that captured each request, the block was in the system
@@ -32,7 +33,7 @@ were never in it; with the file missing the session started with no block. A com
 seen. Hermes gives all plugins' sections 8,000 characters together, adds them in the order of
 their names and leaves out, whole, one that does not fit: its own session-start log names the
 sections it accepted (`00_satis_lessons`). With `place_sections: 2` as well (off unless you set
-it), the lessons the first section has no room for (the least recently said) go to a second
+it), the lessons the first section has no room for (the last in that order) go to a second
 section of up to 3,800 characters, `01_satis_lessons`. That section, and the changes made after
 the run (the last good block kept for a session when the file cannot be read later, comment marks
 broken inside a lesson, a counted lesson with no `state` not placed), were not part of the run.
@@ -51,6 +52,12 @@ The whole of it: `place.md`, one folder up.
   sizes, a 12-character hash of the session id and, on a model error, the error's class name. No
   message text. After 3 model errors in a row, one warning line in Hermes's own log, naming the
   error's class only (`check.md`, one folder up).
+
+  Since 0.1.11 a row where the model was asked also holds `lesson_ids`: the ids of the lessons sent
+  to it, in the order sent. A row for a placed block holds `placed_ids`: the ids of the lessons in
+  that block, in order. Both are ids, never text: a lesson's `id` in a lesson file; for a line of a
+  plain file, which has no id, a 12-character hash of its text. At most 50 a row; `lesson_ids_more`
+  or `placed_ids_more` counts the rest.
 - **Does not:** run a shell or another program, keep a background process (one thread a check, for
   the time limit; after a timeout it is left to end by itself), read credentials, send telemetry,
   look for updates, or approve anything. It can only block, and only in `block` mode.
@@ -100,8 +107,9 @@ Settings (plugin config, else the environment variable `SATIS_LESSON_CHECK_<NAME
 | `task` | `satis_lesson_check` | the auxiliary task slot |
 | `timeout_seconds` | 20 | the whole check, the database read included, gives up (and lets the call run) after this long; a value over 25 is read as 25 |
 | `max_checks_per_turn` | 3 | checks in one turn; later calls in that turn run unchecked |
-| `max_checks_per_day` | 200 | model calls the check makes in one local day, counted from its own log back to midnight; later calls that day run unchecked (`day_limit`); with a limit set and no log file, no call is checked (`no_log`); when a write to the log fails, the one check under way has already gone out and later calls run unchecked until a write succeeds; two processes on one log can together reach up to about twice the limit; 0 is no limit |
+| `max_checks_per_day` | 40 | model calls the check makes in one local day, counted from its own log back to midnight; later calls that day run unchecked (`day_limit`); with a limit set and no log file, no call is checked (`no_log`); when a write to the log fails, the one check under way has already gone out and later calls run unchecked until a write succeeds; two processes on one log can together reach up to about twice the limit; 0 is no limit |
 | `place` | `off` | `"on"`: each new session is given the lessons you kept (above); write it with quotes; needs a restart |
 | `place_sections` | 1 | `2`: with `place` on, a second section for the kept lessons the first has no room for (above); any other value is 1; needs a restart |
-| `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | counts, labels and sizes only |
+| `place_order` | `repeats` | with `place` on, which kept lessons come first: `repeats` (said again most often) or `recent` (most recently said, the order up to 0.1.10; `file` is read as `recent`); any other value is `repeats`; needs a restart |
+| `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | counts, labels, sizes and lesson ids |
 | `state_db` | `<hermes home>/state.db` | the session database, opened read-only |

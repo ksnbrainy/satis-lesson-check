@@ -21,7 +21,11 @@ its first call). A scheduled run that called the model and ended with the marker
 "nothing". A background review is one line per logged review, "nothing" when it saved nothing.
 Other auxiliary rows come from the database, which holds no time for them: they take the day
 their session started. The agent's own session total holds the plain calls and the cache
-refreshes; every other auxiliary line is marked as not in it.
+refreshes; every other auxiliary line is marked as not in it. Each line carries its session's
+mark (a 12-character hash of the session's id, never the id) and an auxiliary line its session's
+class; the line that holds a session's first call carries that call's fresh input, cache read and
+cache write (`first_call`), when the log still holds the session's start. Lines written by an
+earlier version have none of these, and every reader takes them as not in the record.
 
 **A second agent: `--reader claude-code --projects FOLDER [FOLDER ...]`** (the folders the
 nightly counter is given, by name or by a pattern you type; none is read by default; `--dir` is
@@ -117,6 +121,7 @@ def parse_log(logs: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, An
                     calls.append(
                         {"day": day, "sid": sid, "model": model, "prompt": int(inp)}
                         | {"out": int(out), "cr": int(cr or 0), "w": int(w or 0)}
+                        | {"ts": line[:23], "n": int(n)}
                     )
                 elif REVIEW_PROMPT in line:
                     m = REVIEW_TURN.match(line)
@@ -241,6 +246,8 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
     by_key: dict[tuple[str, str, str], list[int]] = collections.defaultdict(lambda: [0] * 6)
     first_day: dict[str, str] = {}
     unknown = set()
+    #: sid -> (the session's earliest logged call, the key of the line it is counted in)
+    first: dict[str, tuple[dict[str, Any], tuple[str, str, str]]] = {}
     for c in calls:
         sid = c["sid"]
         if sid not in sessions:
@@ -248,6 +255,8 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
             continue
         first_day.setdefault(sid, c["day"])
         day = first_day[sid] if kind_of(sid) in ("scheduled", "oneshot") else c["day"]
+        if sid not in first or (c["ts"], c["n"]) < (first[sid][0]["ts"], first[sid][0]["n"]):
+            first[sid] = (c, (sid, c["model"], day))
         a = by_key[(sid, c["model"], day)]
         a[0] += 1
         a[1] += max(c["prompt"] - c["cr"] - c["w"], 0)
@@ -256,11 +265,20 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         a[4] += c["out"]
         a[5] = max(a[5], c["prompt"])
     days = sorted({c["day"] for c in calls})
+    # A session's first call, when the log still holds it: its earliest logged call, numbered 1, on
+    # the day the session started (a session whose start the log no longer holds gets none).
+    first_line = {
+        key: {"input": max(c["prompt"] - c["cr"] - c["w"], 0), "cache_read": c["cr"], "cache_write": c["w"]}
+        for sid, (c, key) in first.items()
+        if c["n"] == 1 and sessions[sid]["day"] in (None, c["day"])
+    }
     rows: list[dict[str, Any]] = []
     for (sid, model, day), (n, inp, cw, cr, out, largest) in sorted(by_key.items()):
         kind = kind_of(sid)
         row = {"class": kind, "model": model, "day": day, "calls": n, "usage": _usage(inp, cw, cr, out)}
-        row |= {"largest_prompt": largest, "in_harness_total": True}
+        row |= {"largest_prompt": largest, "in_harness_total": True, "session": _key(sid)}
+        if (sid, model, day) in first_line:
+            row["first_call"] = first_line[(sid, model, day)]
         if kind == "scheduled":
             row["job"] = (sessions[sid]["title"] or "").split(" · ")[0].strip() or "(no name)"
             row["outcome"] = "nothing" if silent(last_reply.get(sid)) else "work"
@@ -270,7 +288,7 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         # A session that called no model, inside the days the log covers: a run, at no cost.
         if sid not in called and s["day"] and days[0] <= s["day"] <= days[-1]:
             row = {"class": kind_of(sid), "model": s["model"], "day": s["day"], "calls": 0}
-            row |= {"usage": _usage(0, 0, 0, 0), "in_harness_total": True}
+            row |= {"usage": _usage(0, 0, 0, 0), "in_harness_total": True, "session": _key(sid)}
             if row["class"] == "scheduled":
                 row["job"] = (s["title"] or "").split(" · ")[0].strip() or "(no name)"
             rows.append(row)
@@ -288,6 +306,11 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
             rows_of = [k for k in aux if k[0] == r["sid"] and k[1] == "background_review"]
             model = rows_of[0][2] if len(rows_of) == 1 else model
         by_row[(r["sid"], "background_review", model or "")].append(r)
+
+    def inside(sid: str) -> dict[str, str]:
+        """The session an auxiliary line belongs to: its mark, and its class when the database has it."""
+        return {"session": _key(sid)} | ({"session_class": kind_of(sid)} if sid in sessions else {})
+
     mismatched = 0
     for key, (n, inp, out, cr, cw) in sorted(aux.items()):
         sid, task, model = key
@@ -305,6 +328,7 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
                     {"class": kind, "model": model or None, "day": r["ts"][:10], "calls": r["calls"]}
                     | {"usage": _usage(r["input"], w, r["cache_read"], r["output"])}
                     | {"outcome": "nothing" if r["result"] == "none" else "work", "in_harness_total": counted}
+                    | inside(sid)
                 )
             continue
         day = sessions.get(sid, {}).get("day")
@@ -313,14 +337,16 @@ def make_runs(db_path: Path, logs: list[Path]) -> tuple[list[dict[str, Any]], di
         rows.append(
             {"class": kind, "model": model or None, "day": day, "calls": n}
             | {"usage": _usage(inp, cw, cr, out), "in_harness_total": counted}
+            | inside(sid)
         )
     # A logged review with no database row (an older agent version keeps no such rows).
-    for (_sid, _task, model), logged in sorted(by_row.items()):
+    for (sid, _task, model), logged in sorted(by_row.items()):
         for r in logged:
             rows.append(
                 {"class": "auxiliary: background_review", "model": model or None, "day": r["ts"][:10]}
                 | {"calls": r["calls"], "usage": _usage(r["input"], 0, r["cache_read"], r["output"])}
                 | {"outcome": "nothing" if r["result"] == "none" else "work", "in_harness_total": False}
+                | inside(sid)
             )
     chats = sorted({s["source"] for s in sessions.values() if s["source"] not in CLASS_BY_SOURCE} - {None})
     coverage = {

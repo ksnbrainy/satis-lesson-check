@@ -1,5 +1,5 @@
 name: satis_lesson_check
-version: "0.1.10"
+version: "0.1.11"
 requires_hermes: ">=0.21.6"
 description: >-
   Before a tool call runs, a second look at the planned step with the person's standing lessons
@@ -32,7 +32,7 @@ config_schema:
     description: Model calls the check may make in one turn. Later calls in that turn run unchecked.
   max_checks_per_day:
     type: int
-    default: 200
+    default: 40
     label: Checks a day
     description: Model calls the check may make in one day. Later calls that day run unchecked. 0 is no limit.
   history_chars:
@@ -61,6 +61,12 @@ config_schema:
     default: 1
     label: Sections for kept lessons
     description: "With place on. 1: one section. 2: a second section of up to 3,800 characters more for the lessons the first has no room for. Any other value is 1. Needs a restart."
+  place_order:
+    type: str
+    choices: ["repeats", "recent"]
+    default: repeats
+    label: Order of kept lessons
+    description: "With place on. repeats: the lessons said again most often first. recent: the most recently said first (the order up to 0.1.10). Any other value is repeats. Needs a restart."
   agent:
     type: str
     default: hermes

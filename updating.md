@@ -7,6 +7,8 @@ are outside everything an update replaces. The short form is on the [front page]
 
 `git pull` in your clone (or download it again). The counter and `review` run from this folder, so
 they are new from the next run; a cron line that names this folder needs no change.
+Since 0.1.11 the folder also has [Where the tokens went](counter.md#where-the-tokens-went), a page
+that needs no plugin: `python3.12 -m satis_counter.where --home ~/.hermes`.
 
 ## The Hermes plugin
 
@@ -27,7 +29,8 @@ carry the same name in their `plugin.yaml`, and the one later in sort order wins
 To restart: `hermes gateway restart`. It refuses while the agent
 is in live work. Wait for a quiet moment. Adding `-y` restarts it anyway and interrupts that work,
 so use it only if you accept that. A gateway you started yourself in a terminal (`hermes gateway
-run`) is not restarted by that command: stop it there and start it again.
+run`) is not restarted by that command: stop it there and start it again. After the restart,
+`hermes gateway status` should show your platforms connected again.
 `hermes chat` starts a gateway for its home that exits when idle; until it exits, it keeps the old
 plugin and the old settings.
 
@@ -35,10 +38,15 @@ Copying over the old folder would leave behind files a newer version deleted, an
 `__pycache__`. Nothing of yours is in that folder: the settings are in the profile's `config.yaml`,
 the log is in `<hermes home>/plugin-data/satis_lesson_check/`, and the lesson file is where you put
 it. (If you pointed `log_file` or `lessons_file` into the plugin folder yourself, move that file out
-first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.10"`).
+first.) The copy's `plugin.yaml` says what is installed (now `version: "0.1.11"`).
 
 What changed, newest first:
 
+- **From before 0.1.11:** the check makes at most 40 model calls a day by default, not 200
+  (`max_checks_per_day`, [`check.md`](check.md#settings)). On the first real agent the check ran
+  far below 40 a day, and a smaller ceiling bounds the cost of a fault. A `max_checks_per_day` you
+  set yourself in `config.yaml` still wins. The check's log and the place log now hold the ids of
+  the lessons (never their text).
 - **From before 0.1.10** (0.1.9 was never published, so its changes are here too):
   - **The check works on a gateway that serves several profiles.** On one
     (`gateway.multiplex_profiles: true`), earlier versions failed every check with
@@ -72,7 +80,7 @@ claude plugin update satis-lessons@satis --scope local
 ```
 
 Then start a new session. If the second command says "already at the latest version" and
-`claude plugin list` shows less than 0.1.6, uninstall and install again, then run the install's
+`claude plugin list` shows less than 0.1.7, uninstall and install again, then run the install's
 `claude plugin configure` line again (the third of the three commands near the top of the front
 page, also in [`claude-code.md`](claude-code.md#install-as-a-plugin-the-short-way-watch-only)): the
 install asks for nothing and only prints that the options are not set.
@@ -80,6 +88,9 @@ install asks for nothing and only prints that the options are not set.
 Tried by us only from a local marketplace folder (0.1.2 to 0.1.3, 2026-12-14: the update worked and
 the lesson-file setting survived); not yet from the marketplace as hosted on GitHub.
 
+- **From before 0.1.7:** a file it shares with the Hermes plugin (`core.py`) changed with the
+  Hermes check's new daily limit. The hooks' log now holds the ids of the lessons (never their
+  text); nothing else changes in what the Claude Code hooks do.
 - **From before 0.1.6:** a file it shares with the Hermes plugin (`core.py`) changed with the
   Hermes side's fix for gateways that serve several profiles; nothing changes in what the Claude
   Code hooks do.

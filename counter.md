@@ -157,6 +157,11 @@ that another tool can read and write the file without ours).
   Dropped: `"state": "retired"`, and it is not proposed again. Until then no agent is given it. A
   file written by a version before 0.1.3 had the counter's lessons as kept with nobody's yes: they are
   not given either, and the next run sets them back to proposed and says so.
+- **A lesson you dropped stays dropped in other words too.** Each night the review is shown your
+  retired lessons (at most 20, the most recently said first) as lessons you said no to, and a correction
+  that says one again is counted as said again, not proposed again. The receipt says how many; with
+  `--lessons-file`, `--said-no` prints that count alone over `--days`, nights before this version
+  included. A model decides what says the same, so some can still come back as proposals.
 - **What you change stays changed.** Reword a lesson's `text`; set `"state": "retired"` to stop using
   it but keep its history; delete its line and it does not come back. A lesson you typed in yourself
   (`{"id": 41, "text": "Answer in one line unless I ask for more."}`) is a lesson like the others.
@@ -193,6 +198,10 @@ how many of those were a mistake you had already corrected, the lessons that cam
 what the check saw, asked and flagged, what the add-on itself used, and (once counted, see below) what
 the agent itself cost. `--until YYYY-MM-DD` and
 `--days N` choose another period; `--json` gives the numbers; `--check-log` can be left out.
+`--home /full/path/to/.hermes` (or `--state-db FILE`) adds five lines
+of tokens from the agent's own database, counted as the token page counts them (by the
+database, so its total can differ from the cost lines, which read the log). Without it they are
+left out.
 
 With `--lessons-file FILE` (the file from "Your lessons as a file you own"; `--agent` as you gave it
 to the counter, default `hermes`) the page and your file agree: a lesson that came back is named by
@@ -274,6 +283,223 @@ something on the agent (a model, a shorter context):
   have rung only at about three times the earlier rate of corrections. So it can miss large
   rises, and no alarm is not proof the work stayed as good. It sees only what you corrected in a
   chat, as a model read it; not scheduled jobs, not a mistake you did not notice.
+
+### Where the tokens went
+
+One screen to read on the first day, before any nightly review, and again after you cut something.
+It needs no counter folder:
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.where \
+  --home /full/path/to/.hermes [--days 14] [--to YYYY-MM-DD] [--with-text] [--all]
+```
+
+**What it reads.** Every profile of the home: the home itself and each `profiles/<name>/` folder (a
+folder whose name starts with a dot, such as the harness's folder of deleted profiles, is not a
+profile). In each: the database `state.db`, opened read-only, for the tokens; `cron/usage_audit.jsonl`
+(one line for each run of a scheduled job) and `cron/jobs.json` (which jobs are live, and which have
+a pre-check) for the jobs; and `logs/agent.log*` only for the calls a plan refused. Of the home: the
+task board `kanban.db` (one for the whole home, shared by every profile; a `kanban.db` in a
+profile's folder is read too), opened read-only, its table `task_runs` only: which task was started,
+for which profile, when, and whether the plan turned the start away. Never a task's title, summary
+or error. A refused call is counted once by its session (the harness writes a line for each retry,
+and the lines of many sessions can share one thread); a line with no session counts by its thread.
+The same database reached twice is read once. Opening never leaves a side file beside a database.
+It calls no model and uses no network. `--state-db FILE` reads single databases instead of a home
+(then the task board is not read).
+
+**What it prints**, for the last 14 days (`--days`, up to `--to`, default today). The page is one
+screen (about 50 lines) of 100 characters:
+
+1. Who is refused by their plan now: each agent with refused calls in the last 24 hours and the last
+   one under 6 hours ago. A refused call is a call a provider turned away for a rate or usage limit
+   (HTTP 429); the retries of one call are counted once. Under each, what keeps retrying against
+   that plan, the larger first: the task-board tasks whose starts were refused in the last 24 hours
+   (how many tasks, how many starts, about how often a task is started again), and its live
+   scheduled jobs that ran in the last 24 hours (those with failed runs, when any failed), three
+   named and the rest counted ("and 1 more"). Then one sentence you can say to whoever runs the machine: block these tasks and pause
+   these jobs until the plan resets. An agent refused now cannot do it itself, so it is never the
+   one asked; when another agent read here had no refused call in the last 24 hours, the sentence
+   offers to ask that one. Then the exact commands for that person, every one of them and never
+   "and N more" (a task or job left out keeps knocking): `hermes kanban block <task id>` for each
+   task (the board needs no profile) and `hermes cron pause <job id>` for each job of the home's own
+   agent (`hermes -p <profile> cron pause <job id>` for another, with `--with-text`; without it the
+   page says the command names the profile). Under them, the commands that undo them once the plan
+   answers again: one `hermes kanban unblock <task id> ...` with every task, and `hermes cron resume
+   <job id>` for each job. A blocked task and a paused job stay so: a weekly limit can take days to
+   reset, and nothing restarts them by itself. When no command can be printed, neither line is.
+   `hermes kanban block` was seen in the harness's 0.23.6 help and has not been tried by us; that
+   `hermes kanban unblock` takes several ids at once is not verified.
+2. The tokens a day per plan (the provider name the agent records for each call) over the last 3
+   days, with each plan's share of them, split by who asked for them: you typing, handed on (work
+   one agent handed to another: the task board, helpers), scheduled, and on its own (work an agent
+   started by itself: reviews, titles, summaries, this add-on's check). Beside it, each plan's total
+   over all the days of the page. A plan with nothing in the last 3 days shows 0 and no share.
+   Here and below, "the last 3 days" are the 72 hours up to the window's end (or up to now), not
+   three calendar days: a page read in the morning would otherwise count that morning's few hours
+   as a whole day, and every "a day" figure would come out low.
+3. What could be cut without changing what the agents do, at most three lines, each with one
+   sentence to say. Every figure here is from the last 3 days up to the window's end, not from the
+   whole window, and nothing is offered whose spend in those days is about zero (under 1% of the
+   home's tokens a day). First, a live job with at least 10 runs in the window of which at least 80%
+   said nothing (add a pre-check, or tighten the one it has), with the tokens a day its silent runs
+   took and how many of its runs said nothing, both in the last 3 days; largest first. A job that
+   ran on fewer than 2 of those days is not given "a day": its saving is said per run, with how many
+   runs and on how many days. Then the live job that takes the most tokens a day now (one that runs
+   daily; not one named above, not one that mostly fails), as a trade with no saving figure: what it
+   takes a day and on which model (as the harness's per-fire file records it); when no such job runs
+   daily, the one that takes the most a run, with its runs. A smaller model would cost less a run at
+   the risk of worse work, and you decide. An agent refused now is asked once its plan resets.
+   Nothing that stops part of the agent's work is offered (background reviews are under `--all`). A
+   run that failed is never "said nothing". Nothing found: one line says so.
+4. Four words, and a pointer to `--all`.
+
+`--all` adds: each agent and what was read for it (rows that began before the window, lines that
+did not read, refused calls in the log), and the task board (read, with its starts and refused
+starts in the window, or why not; named boards under `kanban/boards/` are counted, not read); the
+task board's last 24 hours, per agent: its tasks with a refused start, their starts and ids (an id
+not of the harness's shape only with `--with-text`), and the refused starts of a profile that is
+not an agent read here; tokens by agent, by session source and by "on its own" task, and how much
+was read from the cache; every job that ran, live first, then paused, finished and one-off, with its
+runs, the runs that said nothing or failed, and "a day" only for a live job that ran daily (the
+runs with no stored reply are one line under the table; with `--with-text` the job names are listed
+under it); the background reviews' tokens in the window and a day in the last 3 days, with the
+setting that turns them off (`auxiliary.background_review.enabled` in the agent's `config.yaml`) and
+what that costs: automatic memory and skill saving after a chat stops; with `--since DAY`, each job
+before that day and from it on; the median first call on each agent's main model, from the log;
+this add-on's own share; the words (refused start: a start of a task-board task that the plan
+turned away; one start can hold several refused calls); and what the page does not know. `--runs
+FILE` shows a `cost/runs.jsonl` the cost command wrote, under `--all` only. Every line, with any
+option, fits 100 characters.
+
+Job names and profile names are your words: they are printed only with `--with-text`. Without it a
+job is `job` and the first 8 characters of its id (in a sentence: "a job of agent 1 (id a1a1a1a1)"),
+and a profile is `agent 1`, `agent 2`, numbered by tokens, largest first. A job whose name the
+harness made from the start of its prompt prints its id even with `--with-text`. A task id of the
+harness's shape (`t_` and 8 hex digits) is printed; another only with `--with-text`. No path,
+session title, task title, prompt or reply is ever printed; a model name only as the harness's
+per-fire file records the model a job ran on.
+Nothing is written unless you give `--dir FOLDER`: then the page, as printed, also goes to
+`FOLDER/where/where-<day>.txt` (readable by you only).
+
+With `--dir` the page also keeps `FOLDER/where/last.json`, per job: a salted hash of its id, its short
+id, pre-check yes or no, live or not, runs and tokens a day over the last 3 days, and whether the
+page named it. No name is kept. The next run with `--dir` prints "Since the last page": each job
+named then that has since gained a pre-check, been paused or been removed, its tokens a day then and
+now. A record under a day old is kept as it is, so two runs in a row compare with the same one.
+
+**What it does not know.** How large your plan's window is, and how it weighs cached tokens; what a
+job looks at, and whether the work would hold after a cut; a refusal the harness got past at once
+(another key, a fallback). The weekly receipt counts from the log and this page from the database,
+so their totals can differ. A row of the database counts on the day of its last call. An agent whose
+task-board starts were refused but that has no log is not under "Refused now" (see `--all`).
+
+A sample, on made-up data (three profiles, one whose database cannot be read, and a task board):
+
+```
+Where the tokens went: 10 days, 2026-12-01 to 2026-12-10 (the agents' own record)
+Refused now: agent 2 on plan plan-b: 30 refused calls in the last 24 hours, the last 1 hour ago.
+  2 tasks on the task board were started 30 times in the last 24 hours (about every 7 minutes);
+    every start was refused.
+  Scheduled jobs that failed in the last 24 hours: job 9a9a9a9a (6 of 6 runs failed).
+  Tell whoever runs this machine: block these 2 tasks and pause this job until the plan resets.
+    (The page cannot write the command to pause the job.)
+  For that person: hermes kanban block t_0b0b0b01; hermes kanban block t_0b0b0b02
+  To undo once the plan answers again (a weekly limit can take days; until then these stay stopped,
+    and nothing restarts them by itself): hermes kanban unblock t_0b0b0b01 t_0b0b0b02
+Refused now: agent 1 on plan plan-a: 12 refused calls in the last 24 hours, the last 4 hours ago.
+  3 tasks on the task board were started 12 times in the last 24 hours (about every 7 minutes);
+    every start was refused.
+  Scheduled jobs that failed in the last 24 hours: job e6e6e6e6 (2 of 2 runs failed).
+  Tell whoever runs this machine: block these 3 tasks and pause this job until the plan resets.
+  For that person: hermes kanban block t_0a0a0a01; hermes kanban block t_0a0a0a02; hermes kanban
+    block t_0a0a0a03; hermes cron pause e6e6e6e6e6e6
+  To undo once the plan answers again (a weekly limit can take days; until then these stay stopped,
+    and nothing restarts them by itself): hermes kanban unblock t_0a0a0a01 t_0a0a0a02 t_0a0a0a03;
+    hermes cron resume e6e6e6e6e6e6
+Not read: agent 3. The reasons are under --all.
+
+Tokens a day by plan over the last 3 days, and who asked for them (M = million, k = thousand):
+  plan               a day  share  you typing  handed on  scheduled  on its own  all 10 days
+  plan-a              1.4M   100%           0          0       1.4M           0        11.8M
+  plan-b                 0      -           0          0          0           0         900k
+  plan not recorded      0      -           0          0          0           0           2k
+  total               1.4M   100%           0          0       1.4M           0        12.7M
+  Handed on: work one agent handed to another (the task board, helpers). On its own: work an agent
+  started by itself (reviews, titles, summaries, this add-on's check).
+
+What could be cut, from the last 3 days (tokens a day):
+  1. Saves 600k a day (last 3 days). A job of agent 1 (id a1a1a1a1) said nothing in 36 of 36 runs
+     in the last 3 days. Once agent 1's plan resets, ask it to add a pre-check to this job so it
+     wakes the model only when there is something to say.
+     Try it in shadow first: it stops no run and logs which it would skip (satis_counter.shadow).
+  2. Saves 100k a day (last 3 days). A job of agent 1 (id b3b3b3b3) said nothing in 3 of 3 runs in
+     the last 3 days. Its pre-check lets these runs through: once agent 1's plan resets, ask it to
+     tighten it.
+  3. A trade, not a saving: a job of agent 1 (id f2f2f2f2), the largest routine job, takes 120k
+     tokens a day (last 3 days) on large-model-1. A smaller model would cost less a run, at the
+     risk of worse work: your call. To try it, once agent 1's plan resets, ask it to run this job
+     on a smaller model.
+
+Tokens: the pieces of text a model reads and writes; a plan counts them against its limits.
+Plan: the provider account an agent's calls are billed to, as the agent records it.
+Said nothing: a scheduled run that ended with the agent's "nothing to report" mark.
+Refused call: a call a plan turned away (HTTP 429); the retries of one call count once.
+The rest (every job, each agent, this add-on's share, what the page does not know): --all
+```
+A sample on two made-up agents: [`sample-where.txt`](sample-where.txt), or `python -m satis_counter.where --sample`.
+
+### A pre-check in shadow (early)
+
+Before a pre-check stops runs, you can check it does not stop the ones that say something. In
+shadow, a wrapper runs your pre-check at every tick, writes down what it would have done and wakes
+the model anyway: it stops no run. Past runs cannot be replayed, so the record builds from now on.
+
+```sh
+python -m satis_counter.shadow wrap --job <job id> --check <your pre-check> --out <folder>/satis_shadow_<name>.py
+python -m satis_counter.shadow report --log <folder>/satis_shadow.jsonl --audit <the job's cron/usage_audit.jsonl>
+```
+
+The wrapper's file must be named `satis_shadow_<name>.py`: that is how the token page tells it from a
+pre-check. Set the job's script to its full path to start, and back to stop. Each tick adds one line
+to the shadow log: `ts`, `job`, `would_wake`, `reason`, `ms`. Never the pre-check's output, a name
+or a path. The report sets each tick against the run that followed it and gives a fixed verdict:
+under 20 ticks paired with a run, or under 3 runs that said something, it is too early to say; if it
+would have silenced any run that said something, do not switch it on; otherwise it is safe on that
+record, and you point the job's script at your pre-check instead of the wrapper. The token page
+takes `--shadow-log` to show the same verdict under its cuts.
+
+Not shown on a real harness yet.
+
+**The numbers as JSON.** `--json` prints one object instead of the page (`--dir` also writes
+`where/where.json`, not the `.txt`). Top keys: `schema` (`satis.where/1`), `from`, `to`, `days`,
+`totals`, `by_kind`, `agents`, `jobs`, `refused`, `cuts`.
+- `totals`: `tokens`, `cache_read`, `agents_read`, `agents_not_read`.
+- `by_kind`, one per plan: `plan`, `you_typing`, `agents_for_agents`, `scheduled`, `background`, `total`.
+- `agents`: `agent`, `read`, `problem`, `tokens`, `before`, `fallback`, `fire_file`, `jobs_file`, `refused_24h`, `refused_in_log`.
+- `jobs`: `job`, `agent`, `status`, `pre_check`, `runs`, `said_nothing`, `said_something`, `failed`, `no_reply_stored`, `tokens`, `silent_tokens`, `days`.
+- `refused`: `agent`, `plan`, `calls_24h`, `last_seconds_ago`, `refused_now`, `only_failed`, `jobs` (`job`, `runs`, `failed`).
+- `cuts`: `rank`, `kind`, `job`, `agent`, `saves_a_day`, `takes_a_day`, `said_nothing`, `runs_ended`, `model`.
+
+Names (`name`) only with `--with-text`, absent otherwise. Ids are the page's short ids; agents are the
+page's numbers; token counts are whole numbers. Within `satis.where/1` keys are only added. A key renamed or removed makes `satis.where/2`.
+### A starter pre-check (early)
+
+`python -m satis_counter.shadow starter` writes a pre-check for you: one small Python file that
+asks before each run of a job "has what this job looks at changed since its last run?" and lets
+the model sleep only when the answer is surely no. Three kinds:
+
+- `--kind command --command 'CMD'`: runs your command (30 seconds at most); wakes when its output
+  changed.
+- `--kind files --path FILE_OR_FOLDER` (more than one allowed): wakes when a name, size or time
+  changed, three levels deep, at most 5,000 entries. Contents are not read.
+- `--kind hours --between 08:00-18:00 [--tz Europe/Paris]`: wakes only between those times.
+
+When in doubt it wakes: the first run, a failure, a timeout, too many files, an unknown zone.
+`FILE.state` beside it keeps a fingerprint and a time, never the output or a file name. These
+three cover one case: nothing changed, so there is nothing to say. A job whose reason to speak
+is the model's own judgment (is this worth telling?) cannot be pre-checked this way. Run the
+file in shadow first (above). Not shown on a real harness yet.
 
 ## Counting a second agent: Claude Code (early)
 
@@ -360,6 +586,28 @@ nothing" line for Claude Code.
 | `--count-only` | counter | label, import, count and print; no model call |
 | `--include-scripted` | counter | also read sessions a script started (left out by default) |
 | `--helper-usage` | cost | also take token counts from helper agents' own files (not opened by default) |
+
+### Where the tokens went in Claude Code (early)
+
+The page "Where the tokens went" also reads Claude Code's session files (no model call, no prices,
+nothing written):
+
+```sh
+PYTHONPATH=/full/path/to/satis-lesson-check /full/path/to/python3.12 -m satis_counter.where \
+  --reader claude-code --projects /full/path/to/one/project/folder [--days 14] [--to DAY]
+```
+
+It reads token counts only, from the folders you name (none by default), read-only; helper agents'
+own files only with `--helper-usage`. The page prints the tokens in the days and a day, the split by
+kind (fresh input, written to cache, read from cache, output), by model, sub-agents against the main
+thread, the largest projects and sessions, the days with the most tokens, and up to three counts worth
+a look: a session whose cache was rebuilt 5 or more times; sub-agents at 30% or more of all tokens; one
+session at 25% or more (with 2 sessions or more). "Cache rebuilt" is a call that wrote more to the cache
+than it read from it: the prompt paid again in full. Projects and sessions are short hashes of their
+names; `--with-text` prints the folder's name and the session's id instead. `--all` adds every project,
+the 20 largest sessions, every day and the rules.
+
+Not shown on a real Claude Code folder yet.
 
 ### One page for several agents
 

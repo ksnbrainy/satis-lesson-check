@@ -1,7 +1,9 @@
 """What the lesson check would do with your lesson file, without Hermes and without a model.
 
-    python3 dry_run.py --lessons-file FILE [--tool terminal] [--gate tool] [--checks-per-day 200]
+    python3 dry_run.py --lessons-file FILE [--tool terminal] [--gate tool] [--checks-per-day 40]
                        [--agent hermes] [--show-block] [--place-sections 2]
+                       [--place-order repeats]
+    python3 dry_run.py --lessons-file FILE --gate-report STEPS.jsonl [--agent hermes]
 
 Reads the lesson file the way the plugin does and prints counts: how many lessons the check would
 carry, which tools would be checked, the size of the question one check would send for a made-up
@@ -10,6 +12,9 @@ connection, nothing written, and no lesson text printed unless you ask: `--show-
 your terminal only, the exact block a new session would be given. Standard library only.
 It does not read Hermes's `config.yaml`: the gate, the daily limit and the number of sections
 (`place_sections`, for `--show-block`) are the ones given here.
+`--gate-report` reads a labelled file of steps, one JSON object a line
+(`{"tool": "terminal", "args": {}, "lesson": 7}`, `"lesson": null` when no lesson applies), and
+prints how well the gate picks the lesson named, for gate 'tool' and gate 'all': counts and ids only.
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ if sys.version_info < (3, 10):  # noqa: UP036 - before anything a 3.9 cannot rea
 
 import argparse
 import importlib.util
+import json
+import statistics
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -51,6 +58,7 @@ def report(
     history_chars: int,
     checks_per_day: int | None = None,
     given: tuple[str, ...] = (),
+    order: str = "repeats",
 ) -> tuple[int, list[str]]:
     """`(exit code, lines)`: 0 when a call of `tool` would be checked, 1 when it would not.
     `given` names the settings that came from the command line (`gate`, `checks_per_day`)."""
@@ -77,7 +85,7 @@ def report(
         + "."
     )
     lines.append(_config_note(gate, checks_per_day, given))
-    lines.extend(place_lines(core, path, agent, headed))
+    lines.extend(place_lines(core, path, agent, headed, order))
     lessons = core.read_lessons(path, agent=agent)
     lines.append(
         f"The check would carry {len(lessons)} of them "
@@ -183,7 +191,114 @@ def report(
     return (0 if checked else 1), lines
 
 
-def place_lines(core: Any, path: Path, agent: str, headed: bool) -> list[str]:
+#: The gates the report scores, the default first.
+REPORT_GATES = ("tool", "all")
+
+
+def _steps(text: str) -> tuple[list[tuple[str, int | None]], int]:
+    """The labelled file's steps `(tool, lesson id or None)` and how many lines are passed over."""
+    steps: list[tuple[str, int | None]] = []
+    passed = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        value = None
+        try:
+            value = json.loads(line)
+        except ValueError:
+            value = None
+        if isinstance(value, dict) and "lesson" in value:
+            tool, lesson = value.get("tool"), value["lesson"]
+            whole = isinstance(lesson, int) and not isinstance(lesson, bool)
+            good = lesson is None or (whole and lesson >= 1)
+            if isinstance(tool, str) and tool and good:
+                steps.append((tool, lesson))
+                continue
+        passed += 1
+    return steps, passed
+
+
+def gate_report(lessons_file: str, labelled: str, agent: str) -> tuple[int, list[str]]:
+    """`(exit code, lines)`: how well each gate lets in the lesson a labelled step names. Reads the
+    tool's name only; counts and lesson ids only, never a path, a tool name or a text."""
+    core = _core()
+    try:
+        rows = core._jsonl(Path(lessons_file).expanduser(), first_must_read=True)
+    except (OSError, UnicodeDecodeError):
+        return 2, ["The lesson file cannot be read."]
+    if not rows or "format" not in rows[0]:
+        return 2, [
+            f"--gate-report needs a lesson file ({core.LESSON_FORMAT}): a plain file has no lesson ids."
+        ]
+    if rows[0]["format"] != core.LESSON_FORMAT:
+        return 2, [f"The file's format is not {core.LESSON_FORMAT}: the check reads nothing from it."]
+    carried = core._lesson_file_set(rows, agent, core.SET_MAX, with_id=True)
+    try:
+        text = Path(labelled).expanduser().read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return 2, ["The labelled file cannot be read."]
+    steps, passed = _steps(text)
+    ids = [lesson["id"] for lesson in carried]
+    named = [lesson for _, lesson in steps if lesson is not None]
+    lines = [
+        f"Gate report: {len(steps)} steps, {len(named)} with a lesson named; "
+        f"{passed} lines passed over (not a step).",
+        f"The check carries {len(carried)} lessons for agent '{agent}' (at most {core.SET_MAX}). "
+        "The gate reads the tool's name only, never the arguments. No model call.",
+    ]
+    for gate in REPORT_GATES:
+        lines.append(f"Gate '{gate}' (the default):" if gate == "tool" else f"Gate '{gate}':")
+        hits, counts, missed = 0, [], Counter()
+        for tool, lesson in steps:
+            matched = {ids[i] for i in core.gate_matches(carried, tool)} if gate == "tool" else set(ids)
+            counts.append(len(matched))
+            if lesson is None:
+                continue
+            if lesson in matched:
+                hits += 1
+            else:
+                missed[lesson] += 1
+        if not steps:
+            lines.extend(
+                f"  {label}: none (no steps)"
+                for label in (
+                    "named lesson matched",
+                    "lessons matched a step",
+                    "steps where it matched nothing (gate_skip)",
+                )
+            )
+        else:
+            share = f" ({round(100 * hits / len(named))}%)" if named else ""
+            lines.append(f"  named lesson matched: {hits} of {len(named)}{share}")
+            lines.append(
+                f"  lessons matched a step: median {statistics.median(counts):g}, "
+                f"mean {sum(counts) / len(counts):.1f}, largest {max(counts)}"
+            )
+            lines.append(f"  steps where it matched nothing (gate_skip): {counts.count(0)} of {len(steps)}")
+        if missed:
+            shown = ", ".join(f"{number} ({times})" for number, times in sorted(missed.items()))
+            absent = sum(1 for number in missed if number not in ids)
+            lines.append(
+                f"  missed, by lesson id (times): {shown}; {absent} of these lessons the check does not carry"
+            )
+        else:
+            lines.append("  missed, by lesson id (times): none")
+    lines.append("Nothing was written.")
+    return 0, lines
+
+
+#: The words of each `place_order` on the dry run's lines.
+ORDER_WORDS = {"repeats": "the ones said again most often first", "recent": "the most recently said first"}
+#: The line `--show-block` prints before the block: the order it was built in.
+ORDER_LINES = {
+    "repeats": (
+        "Order: repeats (said again most often first, then said again most recently, then the lower id)."
+    ),
+    "recent": "Order: recent (most recently said first, then the higher id).",
+}
+
+
+def place_lines(core: Any, path: Path, agent: str, headed: bool, order: str = "repeats") -> list[str]:
     """What a new session would be given with `place: on`: counts, never a lesson's text."""
     if not headed:
         return [
@@ -191,25 +306,25 @@ def place_lines(core: Any, path: Path, agent: str, headed: bool) -> list[str]:
             f"({core.LESSON_FORMAT}) is placed; a plain file is read by the check alone."
         ]
     try:
-        text, counts = core.place_block(path, agent)
+        text, counts = core.place_block(path, agent, order=order)
     except core.PlaceFault:
         return ["With `place: on`: nothing would be placed (the file cannot be read)."]
     if not text:
         return [f"With `place: on`: nothing would be placed (no kept lesson for agent '{agent}' that fits)."]
     lines = [
         f"With `place: on` (off unless you set it), a new session's system prompt would be given "
-        f"{counts['lessons']} of the {counts['kept']} lessons kept for agent '{agent}', the most "
-        f"recently said first: {counts['chars']:,} characters (roughly {counts['chars'] // 4:,} "
-        f"tokens, once a session; the limit is {core.PLACE_MAX:,})."
+        f"{counts['lessons']} of the {counts['kept']} lessons kept for agent '{agent}', "
+        f"{ORDER_WORDS.get(order, ORDER_WORDS['repeats'])}: {counts['chars']:,} characters "
+        f"(roughly {counts['chars'] // 4:,} tokens, once a session; the limit is {core.PLACE_MAX:,})."
     ]
     both = None
     if counts["left"]:
         lines.append(
-            f"{counts['left']} kept lessons would be left out for room (the least recently said); "
+            f"{counts['left']} kept lessons would be left out for room (the last in that order); "
             "the block's last line tells the agent how many."
         )
         try:
-            _, both = core.place_blocks(path, agent, sections=2)
+            _, both = core.place_blocks(path, agent, sections=2, order=order)
         except core.PlaceFault:
             both = None
         lines.append(more_line(core, both, counts["left"]))
@@ -298,6 +413,12 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="the `place_sections` your config sets, for --show-block (default: 1)",
     )
+    parser.add_argument(
+        "--place-order",
+        choices=["repeats", "recent"],
+        default=None,
+        help="the `place_order` your config sets (default: repeats)",
+    )
     parser.add_argument("--agent", default="hermes")
     parser.add_argument("--history-chars", type=int, default=4000)
     parser.add_argument(
@@ -305,7 +426,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print the exact block a new session would be given with `place: on` (your lessons' text)",
     )
+    parser.add_argument(
+        "--gate-report",
+        metavar="STEPS.jsonl",
+        help="a labelled file of steps: print how well the gate picks, and nothing else",
+    )
     args = parser.parse_args(argv)
+    if args.gate_report is not None:
+        code, lines = gate_report(args.lessons_file, args.gate_report, args.agent)
+        print("\n".join(lines))
+        return code
     if args.checks_per_day is not None and args.checks_per_day < 0:
         parser.error("--checks-per-day must be 0 or more")
     given = tuple(key for key in ("gate", "checks_per_day") if getattr(args, key) is not None)
@@ -317,24 +447,35 @@ def main(argv: list[str] | None = None) -> int:
         args.history_chars,
         args.checks_per_day,
         given,
+        order=args.place_order or "repeats",
     )
     print("\n".join(lines))
     if args.show_block:
-        print(_shown_block(args.lessons_file, args.agent, args.place_sections))
+        order = args.place_order or "repeats"
+        given_order = args.place_order is not None
+        print(_shown_block(args.lessons_file, args.agent, args.place_sections, order, given_order))
     return code
 
 
-def _shown_block(lessons_file: str, agent: str, sections: int = 1) -> str:
+def _shown_block(
+    lessons_file: str, agent: str, sections: int = 1, order: str = "repeats", order_given: bool = False
+) -> str:
     core = _core()
     try:
-        blocks, _ = core.place_blocks(Path(lessons_file).expanduser(), agent, sections=sections)
+        path = Path(lessons_file).expanduser()
+        blocks, _ = core.place_blocks(path, agent, sections=sections, order=order)
     except core.PlaceFault:
         blocks = [""]
     text = blocks[0]
+    said = ORDER_LINES.get(order, ORDER_LINES["repeats"]) + (
+        " Given with --place-order."
+        if order_given
+        else " The default; the dry run does not read config.yaml."
+    )
     if not text:
-        return "\n--show-block: there is no block (nothing would be placed)."
+        return f"\n{said}\n--show-block: there is no block (nothing would be placed)."
     head = f"--- the block ({len(text):,} characters), between the two lines ---"
-    shown = f"\n{head}\n{text}--- end of the block ---"
+    shown = f"\n{said}\n{head}\n{text}--- end of the block ---"
     if sections == 2:
         more = blocks[1]
         if not more:

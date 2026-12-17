@@ -35,16 +35,17 @@ Python).
 | Field | Required | Meaning | When left out |
 |---|---|---|---|
 | `id` | yes | A whole number, 1 or more, unique in the file, never changed or reused. | |
-| `text` | yes | One sentence in the person's sense: one line, at most 300 characters (Unicode code points). | |
+| `text` | yes | One sentence in the person's sense: one line, at most 300 characters (Unicode code points). A kept lesson should say when it applies: "When <situation>, <what to do>." For example "Shorter." becomes "When I ask a yes-or-no question, answer in one line." | |
 | `kind` | no | `reply` (how the agent should answer or behave) or `step` (about a tool call). | `step` if `tool` names a tool, else `reply` |
 | `tool` | no | A list of tool names the lesson is about. `[]` means any. Always a list. | `[]` |
 | `learned` | no | The day it was first said, `YYYY-MM-DD` (from a counter: the local date the working stretch began). | no date |
 | `from` | no | The agent it was learned on: a label the person chose. | not known |
 | `from_key` | no | What that agent's counter knows it by: a short string without spaces, set by the importing tool, opaque to everyone else. Not the counter's number, which moves. | |
+| `learned_in` | no | Where the correction was first said, as a short key that names nothing: `job:` and the first 8 hex digits of the SHA-256 of the scheduled job's id, or `project:` and the first 8 hex digits of the SHA-256 of the project folder's absolute path. Never a name or a path. No tool of ours sets it yet; a placer that knows the session's own key puts these lessons first. | not known |
 | `said_again` | no | A list of `{"on": day, "agent": label, "n": how often that day}`: each time the person had to say it again. `agent` and `n` are optional (`n` is 1). | `[]` |
 | `scope` | no | `"all"`, or a list of agent labels the lesson is for. | `all` for a `reply` lesson; the `from` agent alone for a `step` lesson that has one |
 | `state` | no | `"kept"`, `"proposed"` (a tool read it from the agent's history and the person has not said yes yet: no agent is given it), `"retired"` (the person no longer wants it), or `{"replaced_by": id}` (other keys beside it are ignored). | `kept` |
-| `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it). | `written` |
+| `origin` | no | `counted` (read from the agent's stored history by a review), `reported` (the agent sent it itself), `written` (the person typed it: the person's own words, rule 8). | `written` |
 | `proposed_on` | no | The day a counter added it as `proposed`, `YYYY-MM-DD` (from version 0.1.10). | not recorded |
 | `kept_on` | no | The day `review` kept it, `YYYY-MM-DD`. | not recorded (kept by hand, or before this field) |
 | `kept_via` | no | How `review` kept it: `sheet` (the person answered their own agent, which ran the sheet's line), `piles` (one answer for a pile at the terminal), `single` (one by one at the terminal), `by hand` (`--keep` without `--via`). A record, not a proof: see `--sheet` below. | not recorded |
@@ -67,8 +68,8 @@ agent with no pause over four hours. The nightly counter reviews the chats one s
 2. **A hand edit is never overwritten.** On a lesson already in the file, a tool does not change
    `text`, `kind`, `tool`, `scope` or `state`. It may add new repeats to `said_again`, each
    once: an entry the person removed or lowered is not put back. A lesson line it has no reason
-   to change is written back exactly as it was (the header is written again, empty lines are
-   dropped, line ends become a line feed).
+   to change is written back exactly as it was (only the header is written again; every empty line
+   stays where it was).
 3. **A deleted lesson stays deleted.** A tool that imports from an agent records how far it has
    read (`seen`) and does not bring back what it has already seen. To stop a lesson but keep
    its history, set `"state": "retired"` instead of deleting the line.
@@ -88,6 +89,16 @@ agent with no pause over four hours. The nightly counter reviews the chats one s
    `state`) was kept by an earlier tool and not by the person: a reader passes it over, and the
    next importing run sets it to `proposed` and writes the key. This is the one case where a
    tool changes `state` on its own.
+8. **Our tools change only the lessons they wrote, by id.** A lesson whose `origin` is
+   `counted` or `reported` was written by a tool; one whose `origin` is `written` or left out is in
+   the person's own words. Every line but the header, and every lesson in the person's own words, is
+   never rewritten, merged, reordered or removed by our tools: `review` does not offer, keep or drop
+   such a lesson, `same` does not join it, and neither adds a repeat to it; each says so and writes
+   nothing. The header (line 1) holds the tools' record (`next_id`, `seen`, `counted_to`,
+   `last_batch`, `review`) and is written again; its other keys are kept. A new lesson goes after
+   the last line. A line that is not JSON makes the file unreadable, so nothing is written (rule 4).
+   A test runs each of our commands that writes the file on a made-up file and compares those lines
+   byte for byte.
 
 ## What `said_again` is and is not
 
@@ -112,7 +123,9 @@ Corrections the person gave in earlier work, most recently said first. They hold
 
 Kept lessons in the agent's scope, most recently said first, the number in brackets being the
 lesson's `id`. With a size limit or `--limit`, whole lessons are left out from the end and the
-last line says how many. Lessons said on the same day are ordered by `id`, the newer first.
+last line says how many. Lessons said on the same day are ordered by `id`, the newer first. The Hermes plugin's `place`
+orders the same lines by `place_order`, by default the lessons said again most often first
+(page `place.md`); `block` and the Claude Code hook keep the most recently said first.
 
 What to expect of it: on our own agent, for tool steps, lessons that were only placed in the
 prompt changed the step in 1 of 10 cases where the same lessons asked as a check before the step
@@ -153,6 +166,11 @@ place of `python`: stock macOS has no command called `python`. Standard library 
     removed stays removed. The price: a session imported late, whose stretches lie before that
     mark, adds its lessons but not its repeats, and a stretch read a second time because its
     text changed adds no repeats it did not have the first time; `said_again` is then a floor.
+  - **A lesson you dropped is not proposed again in other words, as far as the review can tell.**
+    The nightly counter shows its review your retired lessons in this agent's scope (at most 20, the
+    most recently said first) as lessons the person said no to. A correction that says one again is
+    noted on that lesson's `said_again`, like any repeat (not on a lesson you typed yourself), and no new
+    lesson is proposed. A model decides what says the same: what it misses comes in as a new proposal.
   - **A counter from before lessons carried their tool** writes lessons with no `tool` field, and
     all of them would come in as `reply`. For those only, the tool is read from the step the
     lesson corrected, in the counter's `import/` folder, and a line says how many. (Found on our

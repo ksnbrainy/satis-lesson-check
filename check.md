@@ -7,7 +7,7 @@ page, [`README.md`](README.md); the counter and the weekly page are on [`counter
 
 - Hermes Agent 0.21.6 or later (a blocking `pre_tool_call` hook and `ctx.llm`; the manifest says
   so as `requires_hermes`; that floor comes from the manifest and the harness's source and was not
-  run). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. Verdicts have been seen only from a local model. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: [When the log shows `model_error`](#when-the-log-shows-model_error)); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. No verdict from a hosted provider has been seen.
+  run). What it was tried on, all of it: on 2026-12-14, version 0.1.8 was run in a real Hermes 0.23.6 agent loop on a scratch profile (one profile in its home) with a made-up file of 40 kept lessons, 3 of them about the terminal tool. The real terminal tool ran, and the check called a local model and logged a verdict. The agent's own turns were scripted by a small local proxy, because the local models tried fail at native tool calls. On the one real agent with several profiles on one gateway and a hosted provider, the check opened and its model call failed every time (`UnscopedSecretError`, fixed in 0.1.10: [When the log shows `model_error`](#when-the-log-shows-model_error)); the fix has a unit test, and on 2026-12-14 it was run on such a gateway: a scratch Hermes 0.23.6 home with `gateway.multiplex_profiles: true`, two profiles and one real gateway serving both, made-up keys for each profile, the agent's turns scripted by the local proxy and the check's question put to a local model. There 0.1.8 failed every check with `UnscopedSecretError` on both profiles, and 0.1.10 logged a verdict on both, each call with its own profile's key. On 2026-12-14 that real agent (Hermes 0.23.6, one gateway serving several profiles, a hosted provider) was updated to 0.1.10: its check log since the update has 19 rows, 16 `gate_skip` (a step the check does not look at), 3 verdicts (all `same`) and no `model_error`. Those 3 are the only verdicts seen from a hosted provider so far.
   Hermes 0.23 refuses a model with a context under 64K for its own agent loop: the harness's
   rule, not the check's; it matters if you run a small local model.
 - Python 3.10 or later (the harness's own). Standard library only; nothing to install.
@@ -50,7 +50,7 @@ one turn (3 by default) the rest of that turn runs unchecked.
 | `task` | `satis_lesson_check` | the auxiliary slot the check's model call uses |
 | `timeout_seconds` | 20 | a check slower than this, the database read included, lets the call run; a value over 25 is read as 25 (the harness's own hook limit is 30 s, and past it the harness blocks the call) |
 | `max_checks_per_turn` | 3 | after this many checks in a turn, the rest of the turn runs unchecked |
-| `max_checks_per_day` | 200 | after this many model calls in one local day (counted from the check's own log, back to midnight), the rest of the day runs unchecked and the log says `day_limit`; with a limit set and no log file, no call is checked (`no_log`: the count has nowhere to live); when a write to the log fails, the one check already under way has gone out and the calls after it run unchecked until a write succeeds; two processes writing one log each keep their own count between looks at the log, so together they can reach up to about twice the limit (a limit of 20 gave 39); 0 is no limit |
+| `max_checks_per_day` | 40 | after this many model calls in one local day (counted from the check's own log, back to midnight), the rest of the day runs unchecked and the log says `day_limit`; with a limit set and no log file, no call is checked (`no_log`: the count has nowhere to live); when a write to the log fails, the one check already under way has gone out and the calls after it run unchecked until a write succeeds; two processes writing one log each keep their own count between looks at the log, so together they can reach up to about twice the limit (a limit of 20 gave 39); 0 is no limit |
 | `log_file` | `<hermes home>/plugin-data/satis_lesson_check/checks.jsonl` | where the log goes |
 | `state_db` | `<hermes home>/state.db` | the session database, opened read-only |
 
@@ -119,13 +119,32 @@ the harness refused a model override).
   Nothing else is sent, and nothing is sent anywhere else: there is no Satis server.
 - **It reads** your session database, read-only, and the lessons file.
 - **It writes** one log file, and nothing else: never your memory, prompt, settings or sessions. The log
-  holds counts and labels only (time, a short hash of the session id, the tool name, the mode, a reason
+  holds counts, labels and lesson ids only (time, a short hash of the session id, the tool name, the mode, a reason
   code, the number of lessons, the prompt's length, the seconds taken, and on a model error the
   error's class name). Never a lesson, an argument or a
   message. After 3 model errors in a row it also writes one warning line to Hermes's own log, with
   the error's class name only ([below](#when-the-log-shows-model_error)).
 
+  Since 0.1.11 a row where the model was asked also holds `lesson_ids`: the ids of the lessons sent
+  to it, in the order sent. A row for a placed block holds `placed_ids`: the ids of the lessons in
+  that block, in order. Both are ids, never text: a lesson's `id` in a lesson file; for a line of a
+  plain file, which has no id, a 12-character hash of its text. At most 50 a row; `lesson_ids_more`
+  or `placed_ids_more` counts the rest.
+
 ## Cost
+
+**All three parts, in tokens.** Each part spends the tokens of the model it runs on; on a plan with
+a usage window instead of a price per token, that is the same window your agent's own work uses.
+
+| Part | Runs by default? | What it adds | Its limit | Cheaper |
+|---|---|---|---|---|
+| The counter's nightly review ([`counter.md`](counter.md)) | only when you or your cron run it | reads the day's sessions once: at most 6 calls and 540,000 characters a night (about 300,000 input tokens) | 1,000,000 input tokens in any 7 days, fixed in the code | `--model` with a cheaper model, or `--ask-command` with a local one |
+| The check (this page) | no: `mode` is `off` until you set it | 1,400 to 2,500 input tokens for each call it checks; nothing for a call the gate passes over | 3 checks a turn, 40 a day (about 100,000 input tokens a day at the very most) | a lower `max_checks_per_day`; [a cheaper model](#a-cheaper-model-for-the-check); a `tool` on every lesson |
+| Lessons placed at the start ([`place.md`](place.md)) | no | up to about 950 tokens in every request of the session (about 1,900 with two sections), in the cached part where your provider caches | one section; two only with `place_sections: 2` | one section |
+
+If tokens are what you run short of, start with the counter alone, on a cheaper or a local model,
+and switch the other two on only when its weekly page shows mistakes coming back. Observe mode
+costs the same as blocking: the model call is made either way.
 
 Each checked call adds one model call with the default 4,000-character history. With the default tool
 gate, the check ran on about 23.5 of every 100 steps of our agent's ordinary work. That rate assumes
@@ -148,10 +167,24 @@ left (before 0.1.8 the 12 most recently said won, whatever their kind). A file w
 are all about replies never makes it run under the default gate. `dry_run.py` (front page, step 2)
 tells you which of these you have before anything is spent.
 
-At most 3 checks a turn and 200 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
-2,500 input tokens at the default history, so the daily limit is about half a million input tokens
-at most). Your cost depends on your model, your prices and how many of your
+At most 3 checks a turn and 40 a day by default (`max_checks_per_day`; one check is roughly 1,400 to
+2,500 input tokens at the default history, so the daily limit is about 100,000 input tokens at
+most). The default was 200 before 0.1.11: on the first real agent the check ran far below 40 a day,
+and a smaller ceiling bounds the cost of a fault. Your cost depends on your model, your prices and how many of your
 calls your lessons are about.
+
+## How well the gate picks
+
+The gate is the free step before a check: with `gate: tool` a call is checked only when a
+carried lesson names its tool (or names none). To see how well it picks on your own steps,
+write one line a step, `{"tool": "terminal", "args": {}, "lesson": 7}` (`"lesson": null`
+when no lesson applies), and run:
+
+    python3.12 <hermes home>/plugins/satis_lesson_check/dry_run.py --lessons-file /path/to/lessons.jsonl --gate-report steps.jsonl
+
+For the default gate and for `gate: all` it prints in how many labelled steps the gate let in
+the lesson you named, how many lessons it let in a step (median, mean, largest), how many steps
+it let nothing in, and the ids of the lessons it missed. Counts and ids only; no model call.
 
 ## When it fails
 
@@ -181,5 +214,5 @@ check has worked in between.
 several profiles** (`gateway.multiplex_profiles: true`): the check's model call ran where Hermes
 could not tell which profile's credentials to use. A home with one profile did not show it. Update
 to 0.1.10 ([`updating.md`](updating.md#the-hermes-plugin)). The fix has a unit test, and a run on
-such a gateway passed (a scratch home, two profiles, a local model: [what it was tried on](#what-it-needs)). If the rows still say `UnscopedSecretError` after the update, please
+such a gateway passed (a scratch home, two profiles, a local model), and after the update the one real agent of that kind, on a hosted provider, logged verdicts and no `model_error` ([what it was tried on](#what-it-needs)). If the rows still say `UnscopedSecretError` after the update, please
 tell us (an issue with the log row is enough; it holds no text of yours).

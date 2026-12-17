@@ -36,6 +36,12 @@ with nothing to review, or already reviewed, costs no call)
 
 What the agent itself cost: not counted yet (run `python -m satis_counter.cost`).
 
+Tokens, from the agents' own database (the token page's count; the cost lines above read the log)
+  all tokens: 2,422,000   (the 7 days before: 4,690,000; 2,268,000 fewer)
+  read from the cache: 84% of them   (before: 85%)
+  scheduled runs that reached the model: 28; said nothing: 21   (before: 84; 77)
+  the detail: python -m satis_counter.where --to 2027-01-17 --days 7 (the same --home or --state-db)
+
 Did the work stay as good? An alarm, not a proof
   what changed on the agent: not known (no cost record yet, see above)
   corrections, a reviewed stretch: 0.9 (before: 1.6)

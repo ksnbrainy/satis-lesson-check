@@ -2,7 +2,7 @@
 
     python -m satis_counter.receipt --dir ~/agent-counter [--check-log FILE] [--prices FILE]
         [--until 2026-12-14] [--lessons-file FILE [--agent hermes]]
-        [--about-file FILE [--starts-log FILE]]
+        [--about-file FILE [--starts-log FILE]] [--home ~/.hermes | --state-db FILE]
 
 It reads only: the counter's folder (`--dir`) and, if given, the check's log and your lesson file.
 It calls no model and writes nothing; the page goes to standard output. The page holds counts and
@@ -29,6 +29,10 @@ page and the file agree. `--agent` is the label the counter writes under (defaul
 preferences you still had to say. `--starts-log FILE` is a `starts.jsonl` written by an adapter that
 places the file at a session's start (the Claude Code hook's `--dir`): the page then says at how
 many session starts the agent was given entries. Given is all it says: never that an entry was used.
+
+`--home ~/.hermes` (or `--state-db FILE`, one profile's database) adds five lines of tokens read as
+the token page (`python -m satis_counter.where`) reads them: the count is the agents' own database's,
+not the log's, so its total can differ from the cost lines.
 """
 
 from __future__ import annotations
@@ -54,7 +58,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import cost_ledger, session_cost
+from . import cost_ledger, review_exam, session_cost, where
+from . import where_read as rd
 
 CHARS_PER_TOKEN = 1.8
 #: Under this many corrections in a week, the share that came back is a count, not a trend.
@@ -112,6 +117,12 @@ def _number(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _by_number(pair: list[Any]) -> tuple[bool, float, str]:
+    """A list of [number, ...] in the order of the numbers; anything else after them."""
+    number = _number(pair[0])
+    return number is None, number or 0.0, str(pair[0])
+
+
 def _review(folder: Path, group: str, start: float, end: float, old: float | None = None) -> dict[str, Any]:
     """The nightly review's counts for the stretches of work that began in [start, end).
 
@@ -130,7 +141,9 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
     corrections = [
         row for row in _rows(review / f"{group}.review.corrections.jsonl") if row.get("night") in reviewed
     ]
-    again = [row for row in corrections if row.get("repeats") is not None]
+    said = [row for row in corrections if row.get("said_no") is not None]
+    again = [row for row in corrections if row.get("repeats") is not None or row.get("said_no") is not None]
+    counter_again = [row for row in again if row.get("repeats") is not None]
 
     def per_stretch(rows: list[dict[str, Any]]) -> list[int]:
         counts = dict.fromkeys(reviewed, 0)
@@ -145,10 +158,14 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
         for row in lessons
         if old is not None and (began := began_at.get(row.get("night"))) is not None and began < old
     }
-    again_older = [row for row in again if row["repeats"] in older]
+    # The alarm and the list name the counter's own lessons: a fold into a dropped lesson is left out.
+    again_older = [row for row in counter_again if row["repeats"] in older]
     by_lesson: dict[Any, int] = {}
-    for row in again:
+    for row in counter_again:
         by_lesson[row["repeats"]] = by_lesson.get(row["repeats"], 0) + 1
+    said_by: dict[Any, int] = {}
+    for row in said:
+        said_by[row["said_no"]] = said_by.get(row["said_no"], 0) + 1
     return {
         "stretches": len(inside),
         "reviewed": len(reviewed),
@@ -161,6 +178,8 @@ def _review(folder: Path, group: str, start: float, end: float, old: float | Non
         "new_lessons": sum(1 for row in lessons if row.get("night") in reviewed),
         "lessons": len(lessons),
         "came_back": sorted(by_lesson.items(), key=lambda item: (-item[1], str(item[0]))),
+        "said_no": len(said),
+        "said_no_by": sorted(([number, times] for number, times in said_by.items()), key=_by_number),
         "texts": {row.get("id"): str(row.get("text", "")) for row in lessons},
     }
 
@@ -388,6 +407,22 @@ def _lesson_file(
         came_back.append([number, own["id"] if own else None, what, times])
         if own:
             texts[number] = str(own.get("text", ""))
+    # A correction folded into a lesson the person dropped names that lesson by its id in the file.
+    by_id = {row.get("id"): row for row in held.lessons}
+    said_no_retired = 0
+    for number, times in review.get("said_no_by", []):
+        lesson = by_id.get(number)
+        if lesson is None:
+            what = "deleted"
+        else:
+            said = lesson.get("state", "kept")
+            if said == "kept" and not lessons.approved(held, lesson):
+                said = "proposed"
+            what = said if isinstance(said, str) else "replaced"
+        again[what] += times
+        if what == "retired":
+            said_no_retired += times
+    dropped_all = len(lessons.said_no(held, agent))
     states = [row.get("state", "kept") for row in held.lessons]
     return {
         "read": True,
@@ -409,6 +444,9 @@ def _lesson_file(
         ),
         "again": again,
         "came_back": came_back,
+        "said_no_retired": said_no_retired,
+        "dropped_all": dropped_all,
+        "dropped_left_out": max(0, dropped_all - review_exam.SAID_NO_MAX),
         "texts": texts,
     }
 
@@ -475,6 +513,52 @@ def _about_lines(found: dict[str, Any]) -> list[str]:
     return ["", *own["lines"]]
 
 
+def _tokens_period(
+    homes: list[str] | None, state_dbs: list[str] | None, last: date, days: int
+) -> dict[str, Any]:
+    args = argparse.Namespace(
+        home=homes or None,
+        state_db=state_dbs or None,
+        runs=None,
+        to=last.isoformat(),
+        days=days,
+        since=None,
+        all=False,
+        with_text=False,
+    )
+    w = where.window(args)
+    profiles, w["twice"] = where.read(args, w["start_ts"], w["end_ts"])
+    found = rd.Found(profiles, args, w)
+    with_file = [p for p in found.read if p["fires"] is not None]
+    fires = [f for p in with_file for f in p["fires"]]
+    return {
+        "tokens": found.total,
+        "cache_read": found.cached,
+        "agents_read": len(found.read),
+        "agents_not_read": len(found.bad),
+        "no_fire_file": len(found.read) - len(with_file),
+        "scheduled_runs": len(fires) if with_file else None,
+        "said_nothing": sum(f["outcome"] == "said nothing" for f in fires) if with_file else None,
+    }
+
+
+def _tokens(
+    homes: list[str] | None, state_dbs: list[str] | None, until: date, days: int
+) -> dict[str, Any] | None:
+    """The token page's count for the period and the one before, from the agents' own database.
+
+    None without a home and a database: `where.read` would then read `~/.hermes` on its own.
+    A `where.WhereError` (a ValueError) goes up to `main`, which prints its one line.
+    """
+    if not homes and not state_dbs:
+        return None
+    last = until - timedelta(days=1)
+    return {
+        "now": _tokens_period(homes, state_dbs, last, days),
+        "before": _tokens_period(homes, state_dbs, last - timedelta(days=days), days),
+    }
+
+
 def gather(
     folder: Path,
     *,
@@ -487,6 +571,8 @@ def gather(
     agent: str = "hermes",
     about_file: Path | None = None,
     starts_log: Path | None = None,
+    homes: list[str] | None = None,
+    state_dbs: list[str] | None = None,
 ) -> dict[str, Any]:
     """Everything the page says, as numbers: this week and the same number of days before it."""
     folder = Path(folder).expanduser()
@@ -501,8 +587,10 @@ def gather(
     review = _review(folder, group, start, end, before)
     review_before = _review(folder, group, before, start, before)
     own = _about_file(about_file, starts_log, lessons_file, until, days)
+    got = _tokens(homes, state_dbs, until, days)
     return {
         **({"about": own} if own is not None else {}),
+        **({"tokens": got} if got is not None else {}),
         "method": "weekly-receipt-v1",
         "group": group,
         "from": (until - timedelta(days=days)).isoformat(),
@@ -669,6 +757,43 @@ def _cost_lines(found: dict[str, Any], *, with_text: bool) -> list[str]:
     return lines
 
 
+def _token_lines(found: dict[str, Any]) -> list[str]:
+    """Five lines from the token page's own count. Counts only: no name, path, model or price."""
+    got = found.get("tokens")
+    if not got:
+        return []
+    now, was, days = got["now"], got["before"], found["days"]
+
+    def share(period: dict[str, Any]) -> str:
+        return f"{round(100 * period['cache_read'] / period['tokens'])}%" if period["tokens"] else "-"
+
+    diff = now["tokens"] - was["tokens"]
+    change = f"{diff:,} more" if diff > 0 else f"{-diff:,} fewer" if diff < 0 else "the same"
+    agents = now["agents_read"] + now["agents_not_read"]
+    not_read = f"; {now['agents_not_read']} of {agents} agents not read" if now["agents_not_read"] else ""
+    if now["scheduled_runs"] is None:
+        runs = "  scheduled runs that reached the model: not known (no per-fire file)"
+    else:
+        runs = (
+            f"  scheduled runs that reached the model: {now['scheduled_runs']:,}; "
+            f"said nothing: {now['said_nothing']:,}"
+        )
+        before = "not known"
+        if was["scheduled_runs"] is not None:
+            before = f"{was['scheduled_runs']:,}; {was['said_nothing']:,}"
+        runs += f"   (before: {before})"
+        if now["no_fire_file"]:
+            runs += f" (not known for {now['no_fire_file']} agents: no per-fire file)"
+    return [
+        "Tokens, from the agents' own database (the token page's count; the cost lines above read the log)",
+        f"  all tokens: {now['tokens']:,}   (the {days} days before: {was['tokens']:,}; {change}{not_read})",
+        f"  read from the cache: {share(now)} of them   (before: {share(was)})",
+        runs,
+        f"  the detail: python -m satis_counter.where --to {found['to']} --days {days} "
+        "(the same --home or --state-db)",
+    ]
+
+
 def _one_in(chance: float) -> str:
     return f"about 1 in {round(1 / chance):,}" if chance < 0.5 else "more often than not"
 
@@ -764,6 +889,12 @@ def _lesson_file_lines(found: dict[str, Any]) -> list[str]:
         f"replaced by another: {own['replaced']}; typed in by hand: {own['by_hand']}",
         f"  kept lessons this agent is given: {own['for_agent']}",
     ]
+    if own.get("dropped_left_out"):
+        lines.append(
+            f"  lessons you dropped: {own['dropped_all']}; the nightly review is shown the "
+            f"{review_exam.SAID_NO_MAX} most recently said, so one of the other {own['dropped_left_out']} "
+            "said again can be proposed again"
+        )
     if own.get("proposed"):
         lines.append(
             f"  proposed by the counter and given to no agent until you keep them: {own['proposed']} "
@@ -842,6 +973,14 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         f"{was['corrections']} in {was['reviewed']} stretches, {_per(was['corrections'], was['reviewed'])})",
         f"  of them, a mistake already corrected before: {_share(now['again'], now['corrections'])}   "
         f"(before: {_share(was['again'], was['corrections'])})",
+        *(
+            [
+                f"  {n} of them restated a lesson you had dropped and "
+                f"{'was' if n == 1 else 'were'} not proposed again."
+            ]
+            if (n := now.get("said_no", 0))
+            else []
+        ),
         f"  new lessons written from these days: {now['new_lessons']}; "
         + (
             "lessons the nightly review holds in all"
@@ -933,6 +1072,8 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
             f"at {CHARS_PER_TOKEN} characters a token)"
         )
     lines += ["", *_cost_lines(found, with_text=with_text)]
+    if found.get("tokens"):
+        lines += ["", *_token_lines(found)]
     lines += ["", *_quality_lines(found, with_text=with_text)]
     if found["stopped"]:
         lines += [
@@ -946,6 +1087,27 @@ def describe(found: dict[str, Any], *, with_text: bool = False) -> str:
         "flagged a step. A flag is one model's opinion of one step.",
     ]
     return "\n".join(lines)
+
+
+def _said_no(found: dict[str, Any]) -> int:
+    """`--said-no`: how many corrections the review folded into a lesson the file says was dropped."""
+    own = found["lesson_file"]
+    if not own["read"]:
+        print(f"Your lesson file: not read ({own['why']}).")
+        return 2
+    n, m, now = own["again"]["retired"], own["said_no_retired"], found["review"]
+    print(
+        f"In the {found['days']} days from {found['from']} to {found['to']}: {n} of the "
+        f"{now['corrections']} corrections in {now['reviewed']} reviewed stretches were folded by the "
+        "review into a lesson your file now says you dropped."
+    )
+    if n:
+        print(
+            f"  {m} of them the review marked as said again of a lesson you had dropped; the other "
+            f"{n - m} were folded into a lesson you dropped at some time (the file does not say when, "
+            "so some may have come before you dropped it)."
+        )
+    return 0
 
 
 def parser() -> argparse.ArgumentParser:
@@ -962,11 +1124,29 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--starts-log", help="an adapter's starts.jsonl, for how often the about file was given")
     p.add_argument("--with-text", action="store_true", help="add the words of the lessons that came back")
     p.add_argument("--json", action="store_true", help="the numbers as JSON (never lesson text)")
+    p.add_argument(
+        "--home",
+        action="append",
+        help="a Hermes home: adds tokens from the agents' own database, every profile, "
+        "as the token page reads them",
+    )
+    p.add_argument(
+        "--state-db", action="append", metavar="FILE", help="one profile's database, for the same lines"
+    )
+    p.add_argument(
+        "--said-no",
+        action="store_true",
+        help="print only how many corrections the review folded into a lesson you had dropped, over "
+        "--days; needs --lessons-file",
+    )
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.said_no and not args.lessons_file:
+        print("satis_counter.receipt: --said-no needs --lessons-file", file=sys.stderr)
+        return 2
     try:
         today = date.fromtimestamp(time.time())
         until = date.fromisoformat(args.until) if args.until else today
@@ -986,11 +1166,15 @@ def main(argv: list[str] | None = None) -> int:
             agent=args.agent,
             about_file=Path(args.about_file).expanduser() if args.about_file else None,
             starts_log=Path(args.starts_log).expanduser() if args.starts_log else None,
+            homes=args.home,
+            state_dbs=args.state_db,
         )
     except (ReceiptError, ValueError) as error:
         print(f"satis_counter.receipt: {error}", file=sys.stderr)
         return 2
     found["today_counted"] = first_day
+    if args.said_no:
+        return _said_no(found)
     if args.json:
         for period in ("review", "review_before"):
             found[period] = {key: value for key, value in found[period].items() if key != "texts"}

@@ -3,9 +3,10 @@
 Most of what a person tells an agent twice is about its replies and habits ("shorter", "check
 before you claim it works", "act without waiting for me"), not about one tool call. The check
 before a tool call does little for those. With `place: on`, the Hermes plugin gives the lessons
-you kept to every new session, as one section of the system prompt. It is the same block the
-Claude Code hook places at a session's start, word for word, but for two rare cases below (a
-comment mark inside a lesson, and a counted lesson with no `state`).
+you kept to every new session, as one section of the system prompt. With `place_order: recent`
+it is the same block the Claude Code hook places at a session's start, word for word, but for two
+rare cases below (a comment mark inside a lesson, and a counted lesson with no `state`); by
+default the order differs ([which lessons come first](#which-lessons-come-first)).
 
 **Off unless you switch it on.** It is separate from the check: `mode` can stay `"off"`.
 
@@ -47,11 +48,11 @@ name:
 ## Plugin Context: 00_satis_lessons
 # Lessons the person approved
 
-Each was read and approved by the person, most recently said first. They hold unless the person says otherwise in this conversation.
+Each was read and approved by the person, the ones said again most often first. They hold unless the person says otherwise in this conversation.
 
 - [12] Say what you checked before you say it works.
 - [7] Ask before deleting any file outside the project folder. (about: terminal)
-(22 older lessons left out: no room)
+(22 more lessons left out: no room)
 <!-- hermes-plugin-sections:end -->
 ```
 
@@ -63,8 +64,8 @@ Each was read and approved by the person, most recently said first. They hold un
 - **For this agent:** a lesson about replies reaches every agent unless its `scope` names others;
   a lesson about a tool call stays with the agent it was learned on
   ([`lesson-format.md`](lesson-format.md)).
-- **At most 3,800 characters, heading included** (roughly 950 tokens), whole lessons only, the
-  most recently said first. When they do not all fit, the last line says how many were left out.
+- **At most 3,800 characters, heading included** (roughly 950 tokens), whole lessons only, in the
+  order below. When they do not all fit, the last line says how many were left out.
   The limit is not a setting: Hermes leaves out, whole, a plugin section of more than 4,000
   characters, so the block is built to stay under it.
 - **One line a lesson.** Line ends inside a lesson become blanks, so a lesson cannot start a line
@@ -73,9 +74,28 @@ Each was read and approved by the person, most recently said first. They hold un
   longer than the format's 300 characters after that, or one that names more than 200 characters
   of tools, is not placed; the dry run counts them.
 
+## Which lessons come first
+
+The block holds about 24 lessons of ordinary length, so the order decides which ones a session
+gets. `place_order` sets it, beside `place: "on"` (restart after a change):
+
+- `repeats` (the default): the lessons you had to say again most often first (the sum of `n`
+  in `said_again`; a lesson never said again counts 0), then the one said again most recently,
+  then the lower `id`. Never by the day a lesson was learned, proposed or kept: on made-up
+  streams of work, the most recently added lessons did no better than a random pick, and the
+  most repeated did better. That was a simulation, not a count on a real agent.
+- `recent`: the most recently said first (the day it was learned or last said again), then
+  the higher `id`. This was the only order up to 0.1.10, and the Claude Code hook still uses
+  it. `file` is read as `recent`; any other value is read as `repeats`.
+
+A lesson may carry `learned_in` ([`lesson-format.md`](lesson-format.md)): a short key for the
+scheduled job or project folder where it was first said. A placer told the session's own key
+puts those lessons first. **This plugin is not told it:** it reads only the session id from
+what Hermes hands the section, so the order is by repeats alone.
+
 ## When not every kept lesson fits
 
-The lessons left out are the least recently said. To place them too, add `place_sections: 2`
+The lessons left out are the last in the order below. To place them too, add `place_sections: 2`
 beside `place: "on"` (it does nothing while `place` is off; any value other than 2 is read as 1),
 then restart, as for `place` ([below](#switch-it-on)). A second section, `01_satis_lessons`, then follows the
 first with the lessons the first had no room for, in the same order, whole lessons, at most
@@ -83,13 +103,32 @@ first with the lessons the first had no room for, in the same order, whole lesso
 sections cannot hold them all, its last line says how many are still left out. The first section
 is the same with one section or two.
 
-The cost: up to about 950 more tokens in each session's system prompt. And two sections take up
+The cost: up to about 950 more tokens in each session's system prompt, so in every request of
+the session (all three parts side by side: [`check.md`](check.md#cost)). And two sections take up
 to 7,600 of the 8,000 characters Hermes shares among all plugins' sections. Hermes adds the
 sections in the order of their names, and leaves out whole one that does not fit. So with other
 plugins' sections, the second section, or both, can be left out while `starts.jsonl` still says
 `placed`. The dry run tells you how many lessons are left out and whether a second section would
 place them all. **The second section has not been run on a real Hermes**; it is covered by the same
 kind of tests against a stand-in as the first.
+
+### Does a lesson get lost among many?
+
+Measured once, on made-up rules, not on a real agent. One large hosted model
+(`claude-sonnet-5-5`) was given 1, 10 or 40 rules in its system prompt and a request that
+needed one of them. It broke the needed rule 4.5, 3.2 and 3.2 times in 100 (156 requests at each
+count, one run; 96.8 with no rule given). The difference between 40 rules and 1 is -1.3 points,
+with a 95% interval of -8.3 to +5.1. We had set "within 5 points" as the mark beforehand, so by
+our own rule this does not settle it; nothing in it points to a loss. The rules were plain lines
+in a short prompt, one turn, not the block above in a long session.
+
+A small open model (7B) in a similar test of ours broke the needed rule 3.3, 5.9 and 25.2 times
+in 100 at 1, 10 and 40 rules. So:
+
+- **On a large hosted model**, whether to place more lessons is a question of tokens, not of
+  following: the second section costs what the paragraph above says.
+- **On a small or local model, keep the list short:** stay with one section, and retire lessons
+  you no longer need.
 
 ## See it first
 
@@ -139,6 +178,10 @@ keeps the old settings until it exits. To stop: `place: "off"` (or remove the li
   counts (`kept`, `lessons` placed, `left` out for room, `chars`; in the second section's row,
   `left` is what is still left out after both). Never a lesson's text. `placed` means the block was handed to Hermes.
   Hermes's own log gives `chars` one less than ours: it leaves out the block's last line end.
+  Each `placed` and `kept_last_block` row also holds `placed_ids`: the ids of the lessons in that
+  section, in order (at most 50; `placed_ids_more` counts the rest). Ids, never text.
+  Each row also says the `order` used and `topic`: `true` only when the session's own key was
+  known and a placed lesson matched it, so always `false` with this plugin.
 - **Handed over is not the same as in the prompt.** Hermes gives all plugins together 8,000
   characters for such sections, adds them in the order of their names and leaves out, whole, one
   that does not fit; the plugin cannot see that. In the run above, two made-up sections of 3,000

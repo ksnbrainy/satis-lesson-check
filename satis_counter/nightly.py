@@ -129,16 +129,37 @@ class Counter:
         except Exception as ex:
             self.log(f"lessons file not written ({type(ex).__name__}); tried again on the next run")
             return
+        n = got.get("said_no", 0)
         self.log(
             f"lessons file: {got['added']} lessons added, {got['said_again']} repeats added, "
             f"{got['skipped']} left out; it holds {got['lessons']} ({got['kept']} kept, "
             f"{got.get('proposed', 0)} proposed and given to no agent until reviewed)"
+            + (
+                f"; {n} correction{'' if n == 1 else 's'} restated a lesson you had dropped and "
+                f"{'was' if n == 1 else 'were'} not proposed again"
+                if n > 0
+                else ""
+            )
             + (
                 f"; {got['warnings']} lines draw a warning (`python -m satis_lessons check` says which)"
                 if got["warnings"]
                 else ""
             )
         )
+
+    def said_no_lessons(self) -> list[dict]:
+        """The lessons the person said no to (`id`, `text`) in this agent's scope, most recently said
+        first: shown to the review so that none is proposed again. `[]` without `--lessons-file` or
+        on any error (quiet, like `lessons_out`)."""
+        if not self.lessons_file:
+            return []
+        try:
+            from satis_lessons import store
+
+            held = store.read(Path(self.lessons_file).expanduser())
+            return [{"id": row["id"], "text": row["text"]} for row in store.said_no(held, self.agent)]
+        except Exception:
+            return []
 
     def proposed_lines(self, most: int = 10) -> list[str]:
         """For a person at a terminal, after a run: what the counter proposes as lessons, in the
@@ -355,7 +376,7 @@ class Counter:
             apart_from = step_exam.read_jsonl(self.began) if self.began.exists() else None
             state = review_exam.advance(
                 self.group, sessions, answers, set_max=100, as_of=time.time(), names="stable",
-                body_max=self.body_max,
+                body_max=self.body_max, said_no=self.said_no_lessons(),
             )  # fmt: skip
             long = [night["left_out"] for night in state["nights"] if night.get("left_out")]
             self.cut = (len(long), sum(long))

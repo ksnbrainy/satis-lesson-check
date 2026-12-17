@@ -13,12 +13,13 @@ says so on every line (`"history": false`).
 `pre-tool` asks a model only through `--ask-command`: a command of the person's that takes the
 prompt on standard input and prints the answer (run without a shell). Without it the hook only
 notes, in its log, that a lesson names the tool. `--dir` is a private folder for `checks.jsonl`
-(counts, labels and sizes only: never a lesson, an argument or a message) and `state.json` (what
+(counts, labels, sizes and lesson ids only: never a lesson's text, an argument or a message) and
+`state.json` (what
 `block` needs to let a repeated step through, and the count that caps the asks in a turn);
 without it nothing is written and no model is asked.
 `session-start --dir FOLDER` adds one line a session to `starts.jsonl` there: the time, how many
-lessons were placed and how many of them were learned on another agent (what the page for several
-agents, `python -m satis_counter.agents`, reads).
+lessons were placed and their ids, and how many of them were learned on another agent (what the
+page for several agents, `python -m satis_counter.agents`, reads).
 `session-start --about-file FILE` places the person's about file (`satis-about/1`) after the
 lessons, in the room the lessons leave under the agent's cap, and the line in `starts.jsonl` gains
 `about` (entries placed) and `about_left` (entries left out): "given", as counts.
@@ -82,13 +83,14 @@ def start_text(lessons_file: str, agent: str = AGENT, max_chars: int = START_DEF
     return text if len(text) < START_CAP else ""
 
 
-def _placed(text: str, lessons_file: str, agent: str) -> tuple[int, int]:
-    """`(lessons in the block, of them learned on another agent)`: counts for the log, never text."""
-    ids = {int(found) for found in re.findall(r"^- \[(\d+)\] ", text, flags=re.MULTILINE)}
+def _placed(text: str, lessons_file: str, agent: str) -> tuple[list[int], int]:
+    """`(the ids of the lessons in the block, in block order, of them learned on another agent)`:
+    ids and a count for the log, never text."""
+    ids = list(dict.fromkeys(int(found) for found in re.findall(r"^- \[(\d+)\] ", text, flags=re.MULTILINE)))
     learned = {
         row["id"]: row.get("from") for row in satis_lessons.read(Path(lessons_file).expanduser()).lessons
     }
-    return len(ids), sum(1 for n in ids if learned.get(n) not in (None, agent))
+    return ids, sum(1 for n in ids if learned.get(n) not in (None, agent))
 
 
 def _last_nudged(folder: str | None) -> date | None:
@@ -190,14 +192,17 @@ def session_start(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(answer))
     sys.stdout.flush()
     if args.dir:  # after the block is out: the log can never cost the session its lessons
-        placed, other = _placed(text, args.lessons_file, args.agent) if text else (0, 0)
-        row = {
+        ids, other = _placed(text, args.lessons_file, args.agent) if text else ([], 0)
+        row: dict[str, Any] = {
             "t": round(time.time(), 3),
             "agent": args.agent,
             "session": core._hashed(hook.get("session_id")),
-            "lessons": placed,
+            "lessons": len(ids),
             "other": other,
         }
+        if ids:
+            with contextlib.suppress(Exception):
+                row.update(core._id_fields("placed_ids", ids))
         if args.about_file:  # counts only, never an entry's text
             row["about"] = entries
             row["about_left"] = left
@@ -289,6 +294,8 @@ def check(
         NO_HISTORY, core.proposed_text(tool_name, tool_input), texts, _tools_seen(tool_name, tool_input)
     )
     record["prompt_chars"] = len(prompt)
+    with contextlib.suppress(Exception):
+        record.update(core._id_fields("lesson_ids", [core._log_id(lesson) for lesson in lessons]))
     left = args.timeout - (time.monotonic() - started)
     if left <= 0:
         return "timeout", None

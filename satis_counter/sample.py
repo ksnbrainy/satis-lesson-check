@@ -23,8 +23,9 @@ if __name__ == "__main__" and sys.version_info < (3, 12):
     sys.exit(2)
 
 import json
+import sqlite3
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from . import receipt
@@ -91,11 +92,54 @@ def write(folder: Path) -> Path:
     return folder / "check.log.jsonl"
 
 
+def write_home(home: Path) -> Path:
+    """Write a made-up Hermes home for the two weeks before UNTIL: the agent's own database and its
+    per-fire file, as the token page reads them. Returns the home."""
+    (home / "cron").mkdir(parents=True, exist_ok=True)
+    sessions, usage, fires = [], [], []
+    n = 0
+    for d in range(1, 15):
+        sessions.append((f"chat-{d}", "telegram", _at(d, 12)))
+        usage.append((f"chat-{d}", "", "sample-plan", 30_000, 4_000, 150_000, 0, _at(d, 12)))
+        for k in range(4 if d <= 7 else 12):
+            n += 1
+            t = _at(d, 6 + k)
+            sessions.append((f"cron-{n}", "cron", t))
+            usage.append((f"cron-{n}", "", "sample-plan", 5_000, 500, 35_000, 0, t))
+            fires.append({
+                "ts": datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "job_id": "0a1b2c3d4e5f",
+                "total_tokens": 40500,
+                "response_silent": k != 0,
+                "model": "sample-model",
+                "error": None,
+            })  # fmt: skip
+    con = sqlite3.connect(home / "state.db")
+    try:
+        con.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, started_at REAL NOT NULL)"
+        )
+        con.execute(
+            "CREATE TABLE session_model_usage (session_id TEXT, task TEXT, billing_provider TEXT, "
+            "input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, "
+            "cache_write_tokens INTEGER, last_seen REAL)"
+        )
+        con.executemany("INSERT INTO sessions VALUES (?, ?, ?)", sessions)
+        con.executemany("INSERT INTO session_model_usage VALUES (?, ?, ?, ?, ?, ?, ?, ?)", usage)
+        con.commit()
+    finally:
+        con.close()
+    _lines(home / "cron" / "usage_audit.jsonl", fires)
+    return home
+
+
 def page() -> str:
     """The sample page: the header, then what the receipt prints on the made-up folder."""
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "agent-counter"
-        found = receipt.gather(folder, until=UNTIL, check_log=write(folder))
+        found = receipt.gather(
+            folder, until=UNTIL, check_log=write(folder), homes=[str(write_home(Path(tmp) / "home"))]
+        )
     return HEADER + "\n" + receipt.describe(found) + "\n"
 
 

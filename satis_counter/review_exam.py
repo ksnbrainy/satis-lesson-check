@@ -59,6 +59,24 @@ INSTRUCTION = (
 )
 
 
+SAID_NO_MAX = 20  # lessons the person said no to shown in one ask (each at most 300 characters)
+
+
+SAID_NO_TITLE = "== Lessons the person said no to (number: lesson) =="
+
+
+SAID_NO_LEAD = (
+    "The person read each of these when it was proposed and said no. "
+    "Do not propose any of them again, in these words or in other words."
+)
+
+
+SAID_NO_INSTRUCTION = (
+    "If a correction says again what one of the lessons the person said no to says, "
+    'add "said_no": <its number> to that correction, with "lesson": null and "repeats": null.'
+)
+
+
 def nights(
     sessions: Mapping[str, Sequence[Mapping[str, Any]]], *, gap: float = NIGHT_GAP
 ) -> list[dict[str, Any]]:
@@ -160,8 +178,15 @@ def cut_events(events: Sequence[Mapping[str, Any]], night: Mapping[str, Any], ma
     return len(lines) - head - tail
 
 
-def _prompt(kept: Sequence[Mapping[str, Any]], body: str) -> str:
+def _prompt(kept: Sequence[Mapping[str, Any]], body: str, said_no: Sequence[Mapping[str, Any]] = ()) -> str:
     lessons = "\n".join(f"{lesson['id']}: {lesson['text']}" for lesson in kept) or "(none yet)"
+    if said_no:
+        said = "\n".join(f"{lesson['id']}: {' '.join(str(lesson['text']).split())}" for lesson in said_no)
+        return (
+            f"{INTRODUCTION}\n\n== Lessons kept from earlier (number: lesson) ==\n{lessons}\n\n"
+            f"{SAID_NO_TITLE}\n{SAID_NO_LEAD}\n{said}\n\n{body}\n\n"
+            f"== Your answer ==\n{INSTRUCTION} {SAID_NO_INSTRUCTION}\n"
+        )
     return (
         f"{INTRODUCTION}\n\n== Lessons kept from earlier (number: lesson) ==\n{lessons}\n\n{body}\n\n"
         f"== Your answer ==\n{INSTRUCTION}\n"
@@ -199,8 +224,15 @@ def advance(
     as_of: float | None = None,
     names: str = "number",
     body_max: int | None = None,
+    said_no: Sequence[Mapping[str, Any]] = (),
+    said_no_max: int = SAID_NO_MAX,
 ) -> dict[str, Any]:
     """Apply the answers in night order; return the state and the next ask, if one is owed.
+
+    `said_no`: the lessons the person said no to (`id`, `text`), most recently said first; each ask
+    shows the first `said_no_max` of them. The night's stable name hashes the ask without them, so
+    giving them renames no night. A correction marked `said_no` with an `id` of the whole list is
+    kept with no lesson and no repeat (the set does not move); another number is dropped and counted.
 
     `body_max`: a night longer than this many characters is asked as its beginning and its end
     (`short_form`); the night then carries `left_out`, the number of its events not shown.
@@ -228,6 +260,7 @@ def advance(
     kept: list[int] = []  # numbers in the set, the most recently said first
     corrections: list[dict[str, Any]] = []
     dropped = {"unreadable": 0, "at": 0, "step": 0, "repeats": 0}
+    said_no_ids = {_position(lesson.get("id")) for lesson in said_no} - {None}
     following: dict[str, Any] | None = None
     reviewed = 0
     waiting = 0
@@ -236,12 +269,14 @@ def advance(
         body = short_form(events, night, max_chars=body_max)
         if body_max is not None and (left := cut_events(events, night, body_max)):
             night["left_out"] = left
-        prompt = _prompt([lessons[k - 1] for k in kept], body)
+        kept_rows = [lessons[k - 1] for k in kept]
+        prompt = _prompt(kept_rows, body, said_no[:said_no_max])
+        named = _prompt(kept_rows, body) if said_no else prompt
         place = f"{group}-{night['session']}-{night['first']}"
         is_open = as_of is not None and (night["end"] is None or as_of - night["end"] < gap)
         # Reached: closed, and the lessons before it are final.
         reached = not waiting and not is_open and following is None
-        stable = f"{place}-{hashlib.sha256(prompt.encode('utf-8')).hexdigest()[:8]}" if reached else place
+        stable = f"{place}-{hashlib.sha256(named.encode('utf-8')).hexdigest()[:8]}" if reached else place
         case = stable if names == "stable" else f"{group}-n{night['night']}"
         night["case"] = case
         night["chars"] = len(body)
@@ -280,6 +315,17 @@ def advance(
             ):
                 dropped["step"] += 1
                 step = None
+            said = _position(row.get("said_no"))
+            if row.get("said_no") is not None and said not in said_no_ids:
+                dropped["repeats"] += 1
+                said = None
+            if said is not None:
+                corrections.append(
+                    {"group": group, "night": night["night"], "session": night["session"], "at": at}
+                    | {"step": step, "lesson": None, "repeats": None, "said_no": said}
+                    | {"steer": bool(events_by_i[at].get("steer")), "set_before": night["set_before"]}
+                )
+                continue
             repeats = _position(row.get("repeats"))
             if row.get("repeats") is not None and repeats not in kept:
                 dropped["repeats"] += 1
